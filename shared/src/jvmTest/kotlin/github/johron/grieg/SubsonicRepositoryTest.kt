@@ -1,0 +1,269 @@
+package github.johron.grieg
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.nio.file.Files
+import java.security.MessageDigest
+import kotlin.test.*
+
+class SubsonicRepositoryTest {
+    private lateinit var root: File
+    private lateinit var server: HttpServer
+    private lateinit var repository: SubsonicRepository
+    private val requests = mutableListOf<Pair<String, Map<String, String>>>()
+    private var failScrobbles = false
+    private var shortDownload = false
+    private var failListenBrainz = false
+    private var failPlaylist = false
+    private val listens = mutableListOf<Pair<String, String>>()
+    private val audio = byteArrayOf(0x66, 0x4c, 0x61, 0x43, 1, 2, 3, 4)
+    private val url get() = "http://127.0.0.1:${server.address.port}/music"
+    private val brainzUrl get() = "http://127.0.0.1:${server.address.port}"
+
+    @BeforeTest
+    fun setup() {
+        root = Files.createTempDirectory("grieg-test").toFile()
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/music/rest/") { exchange ->
+            val method = exchange.requestURI.path.substringAfterLast('/').removeSuffix(".view")
+            val query = exchange.requestURI.rawQuery.split("&").associate {
+                val (key, value) = it.split("=", limit = 2)
+                URLDecoder.decode(key, "UTF-8") to URLDecoder.decode(value, "UTF-8")
+            }
+            synchronized(requests) { requests += method to query }
+            when (method) {
+                "ping" -> respond(exchange, """{"status":"ok"}""")
+                "search3" -> {
+                    val songs = if (query["songOffset"] == "0") """
+                        [{"id":"../../track?1","title":"First","artist":"Artist","album":"Album","duration":180,
+                          "suffix":"flac","contentType":"audio/flac","size":8}]
+                    """ else "[]"
+                    respond(exchange, """{"status":"ok","searchResult3":{"song":$songs}}""")
+                }
+                "download" -> {
+                    val data = if (shortDownload) audio.copyOf(4) else audio
+                    exchange.responseHeaders.add("Content-Type", "audio/flac")
+                    exchange.sendResponseHeaders(200, data.size.toLong())
+                    exchange.responseBody.use { it.write(data) }
+                }
+                "scrobble" -> respond(exchange, if (failScrobbles)
+                    """{"status":"failed","error":{"code":0,"message":"Try later"}}""" else """{"status":"ok"}""")
+                "getPlaylists" -> respond(exchange, """{"status":"ok","playlists":{"playlist":[{"id":"mix","name":"My server mix"}]}}""")
+                "getPlaylist" -> respond(exchange, if (failPlaylist) """{"status":"failed","error":{"message":"Offline"}}""" else """
+                    {"status":"ok","playlist":{"id":"mix","name":"My server mix","entry":[
+                      {"id":"../../track?1","title":"First","artist":"Artist","album":"Album","duration":180,"suffix":"flac","size":8},
+                      {"id":"extra","title":"Extra","artist":"Second artist","album":"Other album","duration":120,"suffix":"flac","size":8},
+                      {"id":"../../track?1","title":"First","artist":"Artist","album":"Album","duration":180,"suffix":"flac","size":8}
+                    ]}}
+                """)
+                else -> exchange.sendResponseHeaders(404, -1)
+            }
+            exchange.close()
+        }
+        server.createContext("/1/submit-listens") { exchange ->
+            val body = exchange.requestBody.bufferedReader().use { it.readText() }
+            synchronized(listens) { listens += exchange.requestHeaders.getFirst("Authorization") to body }
+            val bytes = (if (failListenBrainz) """{"error":"Try later"}""" else """{"status":"ok"}""").toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(if (failListenBrainz) 503 else 200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+            exchange.close()
+        }
+        server.start()
+        repository = SubsonicRepository(root, brainzUrl)
+    }
+
+    @AfterTest
+    fun cleanup() {
+        server.stop(0)
+        root.deleteRecursively()
+    }
+
+    private fun respond(exchange: HttpExchange, response: String) {
+        val bytes = """{"subsonic-response":$response}""".toByteArray()
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    @Test
+    fun tokenAuthenticationPaginationAndOriginalDownloads() = runBlocking {
+        repository.connect(url, "a user", "secret")
+        val song = repository.refresh().single()
+        repository.download(song) { _, _ -> }
+        val local = File(assertNotNull(repository.localPath(song)))
+        assertContentEquals(audio, local.readBytes())
+        assertTrue(local.canonicalPath.startsWith(root.canonicalPath + File.separator))
+        val ping = requests.first().second
+        val expected = MessageDigest.getInstance("MD5").digest(("secret" + ping["s"]).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        assertEquals(expected, ping["t"])
+        assertEquals("a user", ping["u"])
+        assertFalse(ping.containsKey("p"))
+        assertEquals(listOf("0", "1"), requests.filter { it.first == "search3" }.map { it.second["songOffset"] })
+        val download = requests.single { it.first == "download" }.second
+        assertEquals(song.id, download["id"])
+        assertFalse(download.containsKey("maxBitRate"))
+        assertTrue(requests.none { it.first == "stream" })
+        assertFalse(File(root, "account.json").readText().contains("secret"))
+    }
+
+    @Test
+    fun incompleteOriginalNeverBecomesPlayableAndCanBeRetried(): Unit = runBlocking {
+        repository.connect(url, "user", "secret")
+        val song = repository.refresh().single()
+        shortDownload = true
+        assertFailsWith<IllegalStateException> { repository.download(song) { _, _ -> } }
+        assertNull(repository.localPath(song))
+        assertTrue(root.walkTopDown().none { it.extension == "part" })
+        shortDownload = false
+        repository.download(song) { _, _ -> }
+        assertNotNull(repository.localPath(song))
+    }
+
+    @Test
+    fun offlineOutboxAndQueueSurviveRestartAndRetry() = runBlocking {
+        repository.connect(url, "user", "secret")
+        val song = repository.refresh().single()
+        repository.download(song) { _, _ -> }
+        val entry = QueueEntry("play-1", song.id)
+        val queue = PlaybackQueue(entry, listOf(QueueEntry("play-2", song.id)), 42_000, 90_000, true)
+        val scrobble = Scrobble(entry.key, song.id, 1_700_000_000_000)
+        repository.enqueueScrobble(scrobble, queue)
+        repository.enqueueScrobble(scrobble, queue)
+        failScrobbles = true
+        assertFailsWith<java.io.IOException> { repository.flushScrobbles() }
+        val restarted = SubsonicRepository(root)
+        val snapshot = restarted.restore()
+        assertEquals(queue, snapshot.queue)
+        assertEquals(setOf(song.id), snapshot.downloaded)
+        assertEquals(1, snapshot.pendingScrobbles)
+        failScrobbles = false
+        assertEquals(0, restarted.flushScrobbles())
+        assertEquals(0, SubsonicRepository(root).restore().pendingScrobbles)
+        val submission = requests.last { it.first == "scrobble" }.second
+        assertEquals(scrobble.timeMs.toString(), submission["time"])
+        assertEquals("true", submission["submission"])
+    }
+
+    @Test
+    fun switchingAccountsIsolatesDownloadsAndScrobbles() = runBlocking {
+        repository.connect(url, "first", "secret")
+        val song = repository.refresh().single()
+        repository.download(song) { _, _ -> }
+        repository.enqueueScrobble(Scrobble("play", song.id, 10), PlaybackQueue())
+        val second = repository.connect(url, "second", "secret")
+        assertTrue(second.downloaded.isEmpty())
+        assertEquals(0, second.pendingScrobbles)
+        assertNull(repository.localPath(song))
+        val first = repository.connect(url, "first", "secret")
+        assertEquals(setOf(song.id), first.downloaded)
+        assertEquals(1, first.pendingScrobbles)
+    }
+
+    @Test
+    fun playlistsKeepOrderDuplicatesAndNewMetadataOffline() = runBlocking {
+        repository.connect(url, "user", "secret")
+        repository.refresh()
+        val fetched = repository.refreshPlaylists()
+        val remote = fetched.playlists.single()
+        assertEquals(listOf("../../track?1", "extra", "../../track?1"), remote.songIds)
+        assertEquals(2, fetched.songs.size)
+        val local = Playlist("local-mix", "My local mix", remote.songIds.reversed(), true)
+        repository.saveLocalPlaylist(local)
+        failPlaylist = true
+        assertFailsWith<java.io.IOException> { repository.refreshPlaylists() }
+        val restored = SubsonicRepository(root).restore()
+        assertEquals(setOf(remote, local), restored.playlists.toSet())
+        assertEquals(2, restored.songs.size)
+        assertFailsWith<IllegalArgumentException> { repository.deleteLocalPlaylist(remote.id) }
+        repository.deleteLocalPlaylist(local.id)
+        assertEquals(listOf(remote), SubsonicRepository(root).restore().playlists)
+        assertTrue(repository.connect(url, "different", "secret").playlists.isEmpty())
+    }
+
+    @Test
+    fun listenBrainzAcknowledgementDoesNotWaitForServerAndIsNotSentTwice() = runBlocking {
+        repository.connect(url, "user", "secret")
+        repository.saveSettings(AppSettings(listenBrainzEnabled = true, listenBrainzToken = "test-token"))
+        repository.enqueueScrobble(Scrobble("both", "song", 1_700_000_000_123,
+            listenBrainzPending = true, title = "A track", artist = "An artist", album = "An album", duration = 180), PlaybackQueue())
+        failScrobbles = true
+        assertFailsWith<java.io.IOException> { repository.flushScrobbles() }
+        assertEquals(1, repository.pendingScrobbles())
+        assertEquals("Token test-token", listens.single().first)
+        val payload = Json.parseToJsonElement(listens.single().second).jsonObject
+        assertEquals("single", payload["listen_type"]?.jsonPrimitive?.content)
+        val listen = payload["payload"]!!.jsonArray.single().jsonObject
+        assertEquals(1_700_000_000L, listen["listened_at"]?.jsonPrimitive?.long)
+        val metadata = listen["track_metadata"]!!.jsonObject
+        assertEquals("A track", metadata["track_name"]?.jsonPrimitive?.content)
+        assertEquals("An artist", metadata["artist_name"]?.jsonPrimitive?.content)
+        assertEquals("An album", metadata["release_name"]?.jsonPrimitive?.content)
+        assertEquals(180, metadata["additional_info"]?.jsonObject?.get("duration")?.jsonPrimitive?.int)
+        val restarted = SubsonicRepository(root, brainzUrl)
+        restarted.restore()
+        failScrobbles = false
+        assertEquals(0, restarted.flushScrobbles())
+        assertEquals(1, listens.size)
+    }
+
+    @Test
+    fun serverAcknowledgementSurvivesListenBrainzFailureAndRestart() = runBlocking {
+        repository.connect(url, "user", "secret")
+        repository.saveSettings(AppSettings(listenBrainzEnabled = true, listenBrainzToken = "test-token"))
+        repository.enqueueScrobble(Scrobble("both", "song", 1_700_000_000_000,
+            listenBrainzPending = true, title = "Track", artist = "Artist"), PlaybackQueue())
+        failListenBrainz = true
+        assertFailsWith<java.io.IOException> { repository.flushScrobbles() }
+        val restarted = SubsonicRepository(root, brainzUrl)
+        assertEquals(1, restarted.restore().pendingScrobbles)
+        failListenBrainz = false
+        assertEquals(0, restarted.flushScrobbles())
+        assertEquals(1, requests.count { it.first == "scrobble" })
+        assertEquals(2, listens.size)
+    }
+
+    @Test
+    fun disabledDestinationsAndChangedTokensNeverRedirectOldListens() = runBlocking {
+        repository.connect(url, "user", "secret")
+        val original = AppSettings(serverScrobbling = false, listenBrainzEnabled = true, listenBrainzToken = "original",
+            volume = .35f, listenedPercent = 80, scrobbleCapSeconds = 300, minimumTrackSeconds = 60)
+        repository.saveSettings(original)
+        repository.enqueueScrobble(Scrobble("listen", "song", 1_700_000_000_000, serverPending = false,
+            listenBrainzPending = true, title = "Track", artist = "Artist"), PlaybackQueue())
+        repository.saveSettings(original.copy(listenBrainzEnabled = false))
+        assertEquals(1, repository.flushScrobbles())
+        assertTrue(listens.isEmpty())
+        repository.saveSettings(original.copy(listenBrainzToken = "different-user"))
+        assertEquals(1, repository.flushScrobbles())
+        assertTrue(listens.isEmpty())
+        repository.saveSettings(original)
+        val restarted = SubsonicRepository(root, brainzUrl)
+        assertEquals(original, restarted.restore().settings)
+        assertEquals(0, restarted.flushScrobbles())
+        assertEquals("Token original", listens.single().first)
+        assertTrue(requests.none { it.first == "scrobble" })
+    }
+
+    @Test
+    fun legacyOutboxStillSubmitsToNavidrome() = runBlocking {
+        repository.connect(url, "user", "secret")
+        repository.enqueueScrobble(Scrobble("legacy", "song", 1000), PlaybackQueue())
+        val library = root.walkTopDown().single { it.name == "library.json" }
+        val data = Json.parseToJsonElement(library.readText()).jsonObject
+        library.writeText(JsonObject(data + ("outbox" to buildJsonArray {
+            add(buildJsonObject { put("key", "legacy"); put("songId", "song"); put("timeMs", 1000) })
+        })).toString())
+        val restarted = SubsonicRepository(root, brainzUrl)
+        restarted.restore()
+        assertEquals(0, restarted.flushScrobbles())
+        assertEquals(1, requests.count { it.first == "scrobble" })
+        assertTrue(listens.isEmpty())
+    }
+}

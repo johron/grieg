@@ -1,49 +1,479 @@
 package github.johron.grieg
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.safeContentPadding
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
-import org.jetbrains.compose.resources.painterResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 
-import grieg.shared.generated.resources.Res
-import grieg.shared.generated.resources.compose_multiplatform
+private val Ink = Color(0xFF131512)
+private val Panel = Color(0xFF1D201B)
+private val Muted = Color(0xFF92998B)
+private val Paper = Color(0xFFEBEEDC)
+private val Lime = Color(0xFFD3ED8A)
+private val colors = darkColorScheme(
+    primary = Lime, onPrimary = Ink, background = Ink, onBackground = Paper,
+    surface = Panel, onSurface = Paper, surfaceVariant = Color(0xFF292E25),
+    onSurfaceVariant = Muted, outline = Color(0xFF41483A),
+)
 
 @Composable
-@Preview
-fun App() {
-    MaterialTheme {
-        var showContent by remember { mutableStateOf(false) }
-        Column(
-            modifier = Modifier
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .safeContentPadding()
-                .fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Button(onClick = { showContent = !showContent }) {
-                Text("Click me!")
+fun App(controller: MusicController) {
+    val state by controller.state.collectAsState()
+    var page by remember { mutableStateOf("Library") }
+    var settings by remember { mutableStateOf(false) }
+    var palette by remember { mutableStateOf(false) }
+    var editingText by remember { mutableStateOf(false) }
+    val rootFocus = remember { FocusRequester() }
+    LaunchedEffect(state.account != null) { if (state.account != null) rootFocus.requestFocus() }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(state.notice) {
+        state.notice?.let {
+            snackbar.showSnackbar(it, duration = SnackbarDuration.Short)
+            controller.dismissNotice()
+        }
+    }
+    MaterialTheme(colorScheme = colors) {
+        if (state.account == null) {
+            Box(Modifier.fillMaxSize().background(Ink).safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
+                contentAlignment = Alignment.Center) {
+                Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text("Grieg", fontSize = 24.sp, fontWeight = FontWeight.Medium)
+                    ServerConnectionForm(state, controller)
+                }
             }
-            AnimatedVisibility(showContent) {
-                val greeting = remember { Greeting().greet() }
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Image(painterResource(Res.drawable.compose_multiplatform), null)
-                    Text("Compose: $greeting")
+            return@MaterialTheme
+        }
+        Scaffold(
+            modifier = Modifier.onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || settings || palette) false
+                else when {
+                    event.isCtrlPressed && event.key == Key.K -> { palette = true; true }
+                    event.isCtrlPressed && event.key == Key.Comma -> { settings = true; true }
+                    editingText -> false
+                    event.isCtrlPressed && event.key == Key.Spacebar -> { controller.togglePlayback(); true }
+                    event.isCtrlPressed && event.key == Key.DirectionRight -> { controller.next(); true }
+                    event.isCtrlPressed && event.key == Key.DirectionLeft -> { controller.restart(); true }
+                    event.isAltPressed && event.key == Key.DirectionRight -> { controller.seekBy(10_000); true }
+                    event.isAltPressed && event.key == Key.DirectionLeft -> { controller.seekBy(-10_000); true }
+                    event.isCtrlPressed && event.key == Key.DirectionUp -> { controller.setVolume(state.settings.volume + .05f); true }
+                    event.isCtrlPressed && event.key == Key.DirectionDown -> { controller.setVolume(state.settings.volume - .05f); true }
+                    event.isCtrlPressed && event.isShiftPressed && event.key == Key.S -> { controller.shuffleQueue(); true }
+                    event.isCtrlPressed && event.key == Key.One -> { page = "Library"; true }
+                    event.isCtrlPressed && event.key == Key.Two -> { page = "Playlists"; true }
+                    event.isCtrlPressed && event.key == Key.Three -> { page = "Queue"; true }
+                    else -> false
+                }
+            }.focusRequester(rootFocus).focusable(),
+            containerColor = Ink,
+            snackbarHost = { SnackbarHost(snackbar) },
+            bottomBar = {
+                Column(Modifier.navigationBarsPadding()) {
+                    state.player.error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                    }
+                    NowPlaying(state, controller)
+                }
+            },
+        ) { insets ->
+            BoxWithConstraints(Modifier.fillMaxSize().padding(insets).padding(horizontal = 20.dp)) {
+                val wide = maxWidth > 850.dp
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("g.", fontSize = 32.sp, fontWeight = FontWeight.Black, color = Lime)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("grieg", fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = 1.sp)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { palette = true }) { Text("⌕", fontSize = 24.sp,
+                            modifier = Modifier.semantics { contentDescription = "Commands (Ctrl+K)" }) }
+                        TextButton(onClick = { settings = true }) { Text("Settings") }
+                    }
+                    if (!state.ready) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(page == "Library", { page = "Library" }, label = { Text("Library") })
+                            FilterChip(page == "Playlists", { page = "Playlists" }, label = { Text("Playlists") })
+                            if (!wide) FilterChip(page == "Queue", { page = "Queue" },
+                                label = { Text("Queue · ${state.queue.upcoming.size}") })
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                            if (page == "Playlists") {
+                                PlaylistsPane(state, controller, Modifier.weight(1f))
+                            } else if (wide || page == "Library") {
+                                Library(state, controller, Modifier.weight(1f)) { editingText = it }
+                            }
+                            if (wide || page == "Queue") {
+                                if (wide) VerticalDivider(color = colors.outline, modifier = Modifier.padding(bottom = 20.dp))
+                                Queue(state, controller, if (wide) Modifier.width(300.dp) else Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    if (state.busy) {
+                        Text(state.status.orEmpty(), fontSize = 12.sp, color = Lime,
+                            modifier = Modifier.padding(vertical = 8.dp))
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    if (state.downloadId != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val title = state.songs.find { it.id == state.downloadId }?.title.orEmpty()
+                            Text("Saving original · $title", Modifier.weight(1f), fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton(onClick = controller::cancelDownload) { Text("Cancel") }
+                        }
+                        val progress = state.downloadProgress
+                        if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
         }
+        if (settings) {
+            SettingsDialog(state, controller, onDismiss = { settings = false })
+        }
+        if (palette) {
+            CommandPalette(state, controller, onDismiss = { palette = false },
+                onNavigate = { page = it }, onSettings = { settings = true })
+        }
+    }
+}
+
+@Composable
+private fun Library(state: MusicState, controller: MusicController, modifier: Modifier, onTextFocus: (Boolean) -> Unit) {
+    var onDevice by remember { mutableStateOf(true) }
+    var query by remember { mutableStateOf("") }
+    DisposableEffect(Unit) { onDispose { onTextFocus(false) } }
+    val songs = remember(state.songs, state.downloaded, onDevice, query) {
+        state.songs.filter {
+            (if (onDevice) it.id in state.downloaded else it.isLossless) &&
+                (query.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(query, ignoreCase = true))
+        }
+    }
+    Column(modifier.fillMaxHeight()) {
+        Text("Your library", fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp)
+        Spacer(Modifier.height(6.dp))
+        Text("${state.downloaded.size} tracks on device  ·  Original quality", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(20.dp))
+        OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().onFocusChanged { onTextFocus(it.isFocused) }, singleLine = true,
+            placeholder = { Text("Find a track, artist or album") }, shape = RoundedCornerShape(12.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(onDevice, { onDevice = true }, label = { Text("On device") })
+            FilterChip(!onDevice, { onDevice = false }, label = { Text("Server") })
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = controller::refresh, enabled = !state.busy) { Text("Sync") }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (onDevice) "READY WHEN YOU ARE" else "LOSSLESS ORIGINALS",
+                fontSize = 10.sp, letterSpacing = 1.5.sp, color = Muted, modifier = Modifier.weight(1f))
+            if (onDevice) {
+                TextButton(onClick = { controller.playAll(songs, shuffle = true) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
+                TextButton(onClick = { controller.playAll(songs) }, enabled = songs.isNotEmpty()) { Text("Play all") }
+            } else {
+                TextButton(onClick = { controller.download(songs) },
+                    enabled = !state.busy && state.downloadId == null && songs.any { it.id !in state.downloaded }) {
+                    Text("Save all")
+                }
+            }
+        }
+        if (songs.isEmpty()) {
+            EmptyState(
+                if (query.isNotBlank()) "Nothing here matches." else if (onDevice) "Make yourself at home." else "No lossless tracks yet.",
+                if (query.isNotBlank()) "Try another title, artist or album."
+                else if (onDevice) "Open Server and save some music.\nIt stays available when you’re offline."
+                else "Sync your library to find FLAC, ALAC and other lossless originals.",
+                Modifier.weight(1f),
+            )
+        } else {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
+                items(songs, key = { it.id }) { song ->
+                    val downloaded = song.id in state.downloaded
+                    SwipeAction(enabled = downloaded, label = "＋  Add to queue", onSwipe = { controller.enqueue(song) }) {
+                        SongRow(song, active = state.queue.current?.songId == song.id,
+                            onClick = { if (downloaded) controller.play(song) else controller.download(listOf(song)) }) {
+                            if (downloaded) {
+                                var menu by remember { mutableStateOf(false) }
+                                Box {
+                                    SymbolButton("···", "Options for ${song.title}", { menu = true })
+                                    DropdownMenu(menu, { menu = false }) {
+                                        DropdownMenuItem(text = { Text("Add to queue") },
+                                            onClick = { controller.enqueue(song); menu = false })
+                                        state.playlists.filter { it.local }.forEach { playlist ->
+                                            DropdownMenuItem(text = { Text("Add to ${playlist.name}") },
+                                                onClick = {
+                                                    controller.saveLocalPlaylist(playlist.copy(songIds = playlist.songIds + song.id))
+                                                    menu = false
+                                                })
+                                        }
+                                        DropdownMenuItem(text = { Text("Remove download") },
+                                            onClick = { controller.removeDownload(song); menu = false })
+                                    }
+                                }
+                            } else {
+                                SymbolButton("↓", "Download ${song.title}", { controller.download(listOf(song)) },
+                                    enabled = !state.busy && state.downloadId == null)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Queue(state: MusicState, controller: MusicController, modifier: Modifier) {
+    val songs = remember(state.songs) { state.songs.associateBy { it.id } }
+    var save by remember { mutableStateOf(false) }
+    if (save) PlaylistNameDialog("Save queue as playlist", onDismiss = { save = false }) {
+        controller.saveQueueAsPlaylist(it)
+        save = false
+    }
+    Column(modifier.fillMaxHeight()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Up next", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = controller::clearQueue, enabled = state.queue.upcoming.isNotEmpty()) { Text("Clear") }
+        }
+        Row {
+            TextButton(onClick = controller::shuffleQueue, enabled = state.queue.upcoming.size > 1) { Text("Shuffle") }
+            TextButton(onClick = { save = true }, enabled = state.queue.current != null || state.queue.upcoming.isNotEmpty()) {
+                Text("Save playlist")
+            }
+        }
+        Text("Swipe left to remove · use arrows to reorder", color = Muted, fontSize = 11.sp)
+        Spacer(Modifier.height(16.dp))
+        if (state.queue.upcoming.isEmpty()) {
+            EmptyState("Room for another?", "Swipe a downloaded track right\nto add it to your queue.", Modifier.weight(1f))
+        } else {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
+                items(state.queue.upcoming, key = { it.key }) { entry ->
+                    songs[entry.songId]?.let { song ->
+                        SwipeAction(enabled = true, label = "Remove  ×", left = true,
+                            onSwipe = { controller.removeFromQueue(entry.key) }) {
+                            Column(Modifier.background(Ink).padding(vertical = 8.dp)) {
+                                Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                                Text(song.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    SymbolButton("↑", "Move ${song.title} up", { controller.moveInQueue(entry.key, -1) },
+                                        enabled = entry != state.queue.upcoming.first())
+                                    SymbolButton("↓", "Move ${song.title} down", { controller.moveInQueue(entry.key, 1) },
+                                        enabled = entry != state.queue.upcoming.last())
+                                    SymbolButton("×", "Remove ${song.title} from queue", { controller.removeFromQueue(entry.key) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            if (state.pendingScrobbles == 0) "Scrobbles are up to date"
+            else "${state.pendingScrobbles} pending listens · see Settings",
+            fontSize = 11.sp, color = Muted, modifier = Modifier.padding(vertical = 12.dp),
+        )
+    }
+}
+
+@Composable
+internal fun SongRow(song: Song, active: Boolean, onClick: () -> Unit, action: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(Ink).clickable(onClick = onClick).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        TrackTile(song, 46)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(song.title, color = if (active) Lime else Paper, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Text("${song.artist} · ${song.album}", color = Muted, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(formatTime(song.duration * 1000L), color = Muted, fontSize = 11.sp)
+            Text(song.suffix.uppercase(), color = Lime.copy(alpha = 0.65f), fontSize = 8.sp, letterSpacing = 1.sp)
+        }
+        action()
+    }
+}
+
+@Composable
+private fun TrackTile(song: Song, size: Int) {
+    val shades = listOf(0xFF394A37, 0xFF4B4234, 0xFF3C454D, 0xFF4A3D45, 0xFF444B30)
+    val shade = shades[(song.album.hashCode() and Int.MAX_VALUE) % shades.size]
+    Box(Modifier.size(size.dp).clip(RoundedCornerShape(8.dp)).background(Color(shade)),
+        contentAlignment = Alignment.Center) {
+        Text(song.album.take(1).uppercase(), color = Paper.copy(alpha = 0.8f), fontSize = (size / 2).sp,
+            fontWeight = FontWeight.Light)
+    }
+}
+
+@Composable
+private fun NowPlaying(state: MusicState, controller: MusicController) {
+    val song = state.songs.find { it.id == state.queue.current?.songId }
+    var seeking by remember(song?.id) { mutableStateOf<Float?>(null) }
+    val duration = state.player.durationMs.takeIf { it > 0 } ?: (song?.duration ?: 0) * 1000L
+    val info: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (song != null) {
+                TrackTile(song, 40)
+                Spacer(Modifier.width(12.dp))
+            }
+            Column {
+                Text(song?.title ?: "No track selected", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                song?.let { Text(it.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 12.sp) }
+            }
+        }
+    }
+    val controls: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            SymbolButton("↤", "Restart track", controller::restart, song != null)
+            FilledIconButton(onClick = controller::togglePlayback,
+                enabled = song != null || state.queue.upcoming.isNotEmpty()) {
+                Text(if (state.player.playing) "Ⅱ" else "▶",
+                    modifier = Modifier.semantics { contentDescription = if (state.player.playing) "Pause" else "Play" })
+            }
+            SymbolButton("↦", "Next track", controller::next, song != null || state.queue.upcoming.isNotEmpty())
+        }
+    }
+    val progress: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(formatTime(seeking?.toLong() ?: state.player.positionMs), color = Muted, fontSize = 10.sp)
+            Slider((seeking ?: state.player.positionMs.toFloat()).coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
+                { seeking = it }, enabled = song != null,
+                onValueChangeFinished = { seeking?.let { controller.seek(it.toLong()) }; seeking = null },
+                valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                modifier = Modifier.weight(1f).height(28.dp).semantics { contentDescription = "Playback position" })
+            Text(formatTime(duration), color = Muted, fontSize = 10.sp)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (maxWidth > 680.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                Box(Modifier.weight(1f)) { info() }
+                Column(Modifier.weight(1.6f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    controls()
+                    progress()
+                }
+                CompactVolume(state, controller, Modifier.width(140.dp))
+            }
+        } else {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { info() }
+                    controls()
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.weight(1f)) { progress() }
+                    CompactVolume(state, controller, Modifier.width(100.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactVolume(state: MusicState, controller: MusicController, modifier: Modifier) {
+    val volume by rememberUpdatedState(state.settings.volume)
+    Row(modifier.pointerInput(controller) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.type == PointerEventType.Scroll) {
+                    val delta = event.changes.sumOf { it.scrollDelta.y.toDouble() }.toFloat()
+                    if (delta != 0f) {
+                        controller.setVolume(volume - delta * .05f)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+        }
+    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("${(volume * 100).toInt()}", fontSize = 10.sp, color = Muted, modifier = Modifier.width(24.dp))
+        Slider(volume, controller::setVolume,
+            modifier = Modifier.weight(1f).height(28.dp).semantics { contentDescription = "Volume, ${(volume * 100).toInt()} percent" })
+    }
+}
+@Composable
+private fun SwipeAction(
+    enabled: Boolean,
+    label: String,
+    left: Boolean = false,
+    onSwipe: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val threshold = with(LocalDensity.current) { 72.dp.toPx() }
+    var drag by remember { mutableStateOf(0f) }
+    val offset by animateFloatAsState(drag)
+    val latestAction by rememberUpdatedState(onSwipe)
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (drag != 0f) Color(0xFF354526) else Ink)) {
+        if (drag != 0f) {
+            Text(label, color = Lime, fontSize = 12.sp,
+                modifier = Modifier.align(if (left) Alignment.CenterEnd else Alignment.CenterStart).padding(16.dp))
+        }
+        Box(Modifier.graphicsLayer { translationX = offset }.draggable(
+            orientation = Orientation.Horizontal,
+            enabled = enabled,
+            state = rememberDraggableState { delta ->
+                drag = if (left) (drag + delta).coerceIn(-threshold * 2, 0f)
+                else (drag + delta).coerceIn(0f, threshold * 2)
+            },
+            onDragStopped = {
+                if (kotlin.math.abs(drag) >= threshold) latestAction()
+                drag = 0f
+            },
+        )) { content() }
+    }
+}
+
+@Composable
+private fun EmptyState(title: String, subtitle: String, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().padding(vertical = 32.dp), verticalArrangement = Arrangement.Center) {
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(10.dp))
+        Text(subtitle, color = Muted, fontSize = 13.sp, lineHeight = 21.sp)
+    }
+}
+
+@Composable
+internal fun SymbolButton(symbol: String, description: String, onClick: () -> Unit, enabled: Boolean = true) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = description }) {
+        Text(symbol, fontSize = 22.sp, color = if (enabled) Paper else Muted.copy(alpha = 0.3f))
     }
 }

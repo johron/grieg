@@ -20,7 +20,8 @@ compose.desktop {
         mainClass = "github.johron.grieg.MainKt"
 
         nativeDistributions {
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
+            targetFormats(TargetFormat.Deb)
+            modules("java.net.http", "jdk.unsupported")
             packageName = "github.johron.grieg"
             packageVersion = "1.0.0"
         }

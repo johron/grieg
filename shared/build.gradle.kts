@@ -32,10 +32,13 @@ kotlin {
             instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         }
     }
+    applyDefaultHierarchyTemplate()
     sourceSets {
         androidMain.dependencies {
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.compose.uiTooling)
+            implementation(libs.androidx.media3.exoplayer)
+            implementation(libs.androidx.media3.session)
         }
         commonMain.dependencies {
             implementation(libs.compose.runtime)
@@ -46,9 +49,25 @@ kotlin {
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.androidx.lifecycle.viewmodelCompose)
             implementation(libs.androidx.lifecycle.runtimeCompose)
+            implementation(libs.kotlinx.coroutines.core)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
+            implementation(libs.kotlinx.coroutines.test)
+        }
+        val javaMain = create("javaMain") {
+            dependsOn(commonMain.get())
+            dependencies {
+                implementation(libs.kotlinx.serialization.json)
+            }
+        }
+        androidMain.get().dependsOn(javaMain)
+        jvmMain.get().dependsOn(javaMain)
+        jvmMain.dependencies {
+            implementation(libs.vlcj)
+            implementation(libs.kotlinx.coroutinesSwing)
+            api(libs.dbus.core)
+            implementation(libs.dbus.transport)
         }
         getByName("androidDeviceTest").dependencies {
             implementation(libs.androidx.testRunner)

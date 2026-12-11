@@ -41,7 +41,26 @@
         };
 
         androidSdk = androidComposition.androidsdk;
-        jdk = pkgs.jdk17;
+        # Note: Your build used JDK 21; switch to pkgs.jdk21 if your project requires it
+        jdk = pkgs.jdk21;
+
+        # Libraries required by Compose Desktop / Skiko and AWT/Swing
+        runtimeLibs = with pkgs; [
+          libGL
+          mesa
+          fontconfig
+          freetype
+          xorg.libX11
+          xorg.libXext
+          xorg.libXi
+          xorg.libXrender
+          xorg.libXtst
+          xorg.libXrandr
+          xorg.libXcursor
+          wayland
+          libxkbcommon
+          vlc
+        ];
       in
       {
         devShells.default = pkgs.mkShell {
@@ -51,11 +70,14 @@
             pkgs.kotlin
             androidSdk
             pkgs.android-tools
-          ];
+            pkgs.vlc
+          ] ++ runtimeLibs;
 
           JAVA_HOME = "${jdk.home}";
           ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
           ANDROID_SDK_ROOT = "${androidSdk}/libexec/android-sdk";
+
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
 
           GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidSdk}/libexec/android-sdk/build-tools/35.0.0/aapt2";
 
