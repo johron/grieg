@@ -15,6 +15,7 @@ A minimal, local-first music player for **Android and Linux**, built from this K
 - A small volume control beside the playback bar. Drag it, use the keyboard, or scroll the mouse wheel over it; the level is saved between sessions.
 - Keyboard shortcuts and a searchable command palette.
 - Native Linux **MPRIS** media controls (media keys, desktop player widgets and hardware knobs) and optional **Discord Rich Presence**.
+- Downloads album and playlist covers for offline display in the library, queue, playlists, command palette and player. MPRIS and Android media metadata use the cached covers too.
 - Uses Android Media3 with a foreground media session, notification / lock-screen controls, audio focus and headphone-disconnect handling. Linux uses libVLC.
 
 ## Run
@@ -44,7 +45,7 @@ For Nix development, `nix develop` provides the JVM, Android tooling, Compose li
 3. Switch to **On device** and play. Downloads finish before a track becomes playable.
 4. Swipe right on a track to queue it. Open **Queue** on mobile, or use the desktop sidebar.
 
-**Sync** refreshes metadata and server playlists and retries scrobbles. It does not automatically download the entire server or delete local music. **Save all** skips existing downloads. Interrupted downloads are discarded and can be retried. Downloads continue while the app process is alive; they are not scheduled background jobs.
+**Sync** refreshes metadata and server playlists, caches their artwork and retries scrobbles. It does not automatically download the entire server's audio or delete local music. **Save all** skips existing downloads. Up to **three audio downloads** run at once; additional selections join the queue, with duplicates ignored. Individual failures leave other downloads running. The footer shows active progress and the queued count; **Cancel all** cancels both. Interrupted downloads can be retried. Downloads continue while the app process is alive; they are not scheduled background jobs.
 
 ## Playlists and shuffle
 
@@ -80,11 +81,11 @@ Presence can be configured to:
 - show or hide the album;
 - show or hide the playback progress bar;
 - choose whether the status line shows the artist, the track or just the app;
-- use a public HTTPS image URL and an optional HTTPS button.
+- show the current album cover and album name on hover, with an optional HTTPS button.
 
-Credentials, server URLs, local file paths and album covers are never sent. Presence updates are throttled and reconnect automatically if Discord restarts.
+Discord cannot display local files or authenticate to your private music server. For albums tagged with a MusicBrainz release ID (returned by `getAlbum`), Grieg uses the public Cover Art Archive `front-500` URL. An image must exist there. For other libraries, **Cover URL or template** accepts a public HTTPS URL, optionally containing `{coverArt}` or `{albumId}`. This overrides automatic cover selection. A static URL works as a fallback app image. No server authentication tokens are added, and private images are not uploaded. Hiding track details also hides automatic/templated album images.
 
-Both integrations start with the desktop app and shut down cleanly when it exits. On non-Linux desktops they report as unavailable without affecting playback.
+Presence shows the title, artist, cover and playback timestamps; Discord controls the final card rendering. It refreshes periodically to detect a disconnected client and reconnect. Both integrations shut down when the desktop app exits.
 
 ## Keyboard and command palette
 
@@ -111,6 +112,8 @@ On Android 10 and later, completed downloads are published through MediaStore wi
 
 Each server URL / username pair has its own library, playlists, audio files, queue and scrobble outbox. Switching accounts retains the old account's local data. Volume and scrobbling preferences apply across server accounts.
 
+Artwork lives in each account's private `artwork/` directory and is retained across launches and updates. Covers are fetched at up to 600px, deduplicated by cover ID, and published atomically after a complete download. Artwork failures leave a placeholder and retry on launch/sync. Use **Sync** once when upgrading an older catalog to fetch the new cover IDs. Local playlists use their first available track cover.
+
 The password is not stored. The reusable salted authentication token is stored in private app storage / an owner-only configuration file on Linux. Prefer HTTPS; HTTP is supported for local servers. Server redirects are rejected, so enter the final server URL.
 
 FLAC, WAV, AIFF, ALAC, APE, WavPack and DSD files are recognized as lossless. An ambiguous `.m4a` file is included only when the server identifies it as ALAC. Decoding depends on the platform: FLAC and PCM WAV are the most portable; libVLC supports more formats than Android's native decoders. A lossy server original is never converted and presented as lossless.
@@ -126,3 +129,11 @@ Scrobbles are removed from the outbox only after server acknowledgement. As with
 - `androidApp`, `desktopApp`: platform entry points and packaging.
 
 Tests cover queue identity/reordering, listening vs. seeking, local-only playback, shuffle permutations and artist spacing, playlist caching/order/duplicates, settings persistence, dual-destination acknowledgement/retry behavior, token changes, legacy outboxes, pagination, original downloads, incomplete-file cleanup, account isolation, Discord presence privacy/payloads and IPC framing, and MPRIS properties and controls against a live session bus. Live-server authentication, audible playback, MediaStore migration and mobile gestures should also be exercised on your devices.
+
+Artwork cache isolation/offline reuse and the bounded download queue have regression tests. Run optional desktop UI and native VLC lifecycle tests in the development shell with:
+
+```sh
+GRIEG_NATIVE_TESTS=1 ./gradlew :shared:jvmTest --rerun-tasks
+```
+
+These need a display and libVLC. The UI tests exercise repeated command-palette dialogs and player-bar centering. VLC ignores external visualizer/window configuration, and shutdown cancels controller work before releasing native handles. Uncaught desktop JVM exceptions are recorded in `$XDG_DATA_HOME/grieg/last-crash.log` (normally `~/.local/share/grieg/last-crash.log`).

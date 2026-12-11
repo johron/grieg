@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class DesktopIntegrationsTest {
-    private val song = Song("one", "Track", "Artist", "Album", 120, "flac")
+    private val song = Song("one", "Track", "Artist", "Album", 120, "flac", coverArt = "cover", albumId = "album")
 
     @Test
     fun discordPrivacyPauseAndTimestampOptions() {
@@ -32,7 +32,8 @@ class DesktopIntegrationsTest {
         val activity = assertNotNull(discordActivity(state, 1_700_000_000_000))
         assertEquals(2, activity["type"]?.jsonPrimitive?.int)
         assertEquals("Track", activity["details"]?.jsonPrimitive?.content)
-        assertEquals("Artist · Album", activity["state"]?.jsonPrimitive?.content)
+        assertEquals("Artist", activity["state"]?.jsonPrimitive?.content)
+        assertEquals("Album", activity["assets"]?.jsonObject?.get("large_text")?.jsonPrimitive?.content)
         assertEquals(1_699_999_970_000, activity["timestamps"]?.jsonObject?.get("start")?.jsonPrimitive?.long)
         assertNull(discordActivity(state.copy(player = PlayerState()), 0))
         val paused = state.copy(player = PlayerState(), settings = settings.copy(discord = settings.discord.copy(showWhenPaused = true)))
@@ -43,6 +44,24 @@ class DesktopIntegrationsTest {
         assertFalse(hidden.toString().contains("Album"))
         assertNull(hidden["timestamps"])
         assertNull(discordActivity(state.copy(settings = AppSettings()), 0))
+    }
+
+    @Test
+    fun discordUsesPublicCoversAndNeverLocalFilesOrPrivateCoverInPrivacyMode() {
+        val state = MusicState(songs = listOf(song), queue = PlaybackQueue(QueueEntry("one", song.id)),
+            player = PlayerState(playing = true),
+            settings = AppSettings(discord = DiscordSettings(enabled = true)),
+            artwork = mapOf("cover" to Artwork("file:///private/cover.jpg")),
+            publicAlbumArt = mapOf("album" to "https://coverartarchive.org/release/example/front-500"))
+        assertEquals(state.publicAlbumArt["album"], discordArtworkUrl(state, song))
+        assertFalse(discordActivity(state, 0).toString().contains("file:"))
+        assertNull(discordArtworkUrl(state.copy(settings = state.settings.copy(discord =
+            state.settings.discord.copy(hideDetails = true))), song))
+        val custom = state.copy(settings = state.settings.copy(discord =
+            state.settings.discord.copy(imageUrl = "https://images.example.com/{coverArt}/{albumId}")))
+        assertEquals("https://images.example.com/cover/album", discordArtworkUrl(custom, song))
+        assertNull(discordArtworkUrl(custom.copy(settings = custom.settings.copy(discord =
+            custom.settings.discord.copy(hideDetails = true))), song))
     }
 
     @org.junit.Test(timeout = 10_000)
@@ -100,7 +119,8 @@ class DesktopIntegrationsTest {
         val bus = DBusConnectionBuilder.forSessionBus().withShared(false).build()
         try {
             withTimeout(5000) { controller.state.first { it.ready } }
-            controller.playAll(listOf(song, song))
+            withTimeout(5000) { controller.state.first { it.artwork.containsKey("cover") } }
+            withContext(dispatcher) { controller.playAll(listOf(song, song)) }
             withTimeout(5000) { controller.state.first { it.queue.current != null } }
             mpris.start()
             assertTrue(controller.state.value.mprisStatus.startsWith("Connected"), controller.state.value.mprisStatus)
@@ -110,6 +130,7 @@ class DesktopIntegrationsTest {
             assertEquals("Playing", values["PlaybackStatus"]?.value)
             val metadata = values["Metadata"]?.value as Map<*, *>
             assertTrue(metadata.containsKey("xesam:title"))
+            assertEquals("file:///local-cover.png", (metadata["mpris:artUrl"] as org.freedesktop.dbus.types.Variant<*>).value)
             props.Set("org.mpris.MediaPlayer2.Player", "Volume", .25)
             withTimeout(5000) { controller.state.first { it.settings.volume == .25f } }
             assertEquals(.25, props.Get<Double>("org.mpris.MediaPlayer2.Player", "Volume"))
@@ -165,7 +186,9 @@ class DesktopIntegrationsTest {
         override fun close() {}
     }
     private class TestRepository(private val song: Song) : MusicRepository {
-        override suspend fun restore() = LibrarySnapshot(songs = listOf(song), downloaded = setOf(song.id))
+        override suspend fun restore() = LibrarySnapshot(songs = listOf(song), downloaded = setOf(song.id),
+            account = ServerAccount("https://example.com", "user", "token", "salt"))
+        override suspend fun artwork(coverArt: String) = Artwork("file:///local-cover.png")
         override suspend fun connect(url: String, username: String, password: String) = restore()
         override suspend fun refresh() = listOf(song)
         override suspend fun refreshPlaylists() = PlaylistCatalog(emptyList(), listOf(song))

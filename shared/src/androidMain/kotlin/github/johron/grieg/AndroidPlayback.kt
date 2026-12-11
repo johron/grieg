@@ -109,6 +109,13 @@ class AndroidLocalPlayer(private val context: Context, scope: CoroutineScope) : 
     override fun pause() = engine.pause()
     override fun seek(positionMs: Long) = engine.seekTo(positionMs)
     override fun setVolume(volume: Float) { engine.volume = volume.coerceIn(0f, 1f) }
+    override fun setArtwork(uri: String?) {
+        val item = engine.currentMediaItem ?: return
+        val artwork = uri?.let(android.net.Uri::parse)
+        if (item.mediaMetadata.artworkUri == artwork) return
+        engine.replaceMediaItem(engine.currentMediaItemIndex, item.buildUpon()
+            .setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(artwork).build()).build())
+    }
     override fun stop() {
         engine.stop()
         engine.clearMediaItems()

@@ -18,6 +18,8 @@ data class Song(
     val suffix: String,
     val contentType: String = "",
     val size: Long = 0,
+    val coverArt: String = "",
+    val albumId: String = "",
 ) {
     // An m4a extension alone cannot distinguish lossless ALAC from lossy AAC.
     val isLossless: Boolean
@@ -47,8 +49,11 @@ data class PlaybackQueue(
     }
 }
 
-data class Playlist(val id: String, val name: String, val songIds: List<String>, val local: Boolean = false)
+data class Playlist(val id: String, val name: String, val songIds: List<String>, val local: Boolean = false,
+    val coverArt: String = "")
 data class PlaylistCatalog(val playlists: List<Playlist>, val songs: List<Song>)
+
+data class Artwork(val localUri: String? = null, val publicUrl: String? = null)
 
 data class DiscordSettings(
     val enabled: Boolean = false,
@@ -113,11 +118,14 @@ interface LocalPlayer {
     fun pause()
     fun seek(positionMs: Long)
     fun setVolume(volume: Float)
+    fun setArtwork(uri: String?) {}
     fun stop()
     fun close()
 }
 
 interface MusicRepository {
+    suspend fun artwork(coverArt: String): Artwork? = null
+    suspend fun publicAlbumArt(albumId: String): String? = null
     val downloadLocation: String get() = "Application storage"
     suspend fun refreshDownloads(): Set<String> = restore().downloaded
     suspend fun restore(): LibrarySnapshot

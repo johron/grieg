@@ -2,6 +2,7 @@ package github.johron.grieg
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +20,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,12 +59,14 @@ fun App(controller: MusicController) {
     val rootFocus = remember { FocusRequester() }
     LaunchedEffect(state.account != null) { if (state.account != null) rootFocus.requestFocus() }
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(state.notice) {
+    LaunchedEffect(state.notice, state.account) {
+        if (state.account == null) return@LaunchedEffect
         state.notice?.let {
             snackbar.showSnackbar(it, duration = SnackbarDuration.Short)
             controller.dismissNotice()
         }
     }
+    CompositionLocalProvider(LocalArtwork provides state.artwork) {
     MaterialTheme(colorScheme = colors) {
         if (state.account == null) {
             Box(Modifier.fillMaxSize().background(Ink).safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -150,16 +156,20 @@ fun App(controller: MusicController) {
                             modifier = Modifier.padding(vertical = 8.dp))
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    if (state.downloadId != null) {
+                    if (state.downloadIds.isNotEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            val title = state.songs.find { it.id == state.downloadId }?.title.orEmpty()
-                            Text("Saving original · $title", Modifier.weight(1f), fontSize = 12.sp,
+                            Text("${state.activeDownloads.size} downloading · ${state.downloadIds.size - state.activeDownloads.size} queued",
+                                Modifier.weight(1f), fontSize = 12.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = controller::cancelDownload) { Text("Cancel") }
+                            TextButton(onClick = controller::cancelDownload) { Text("Cancel all") }
                         }
-                        val progress = state.downloadProgress
-                        if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                        state.activeDownloads.forEach { (id, progress) ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(state.songs.find { it.id == id }?.title.orEmpty(), Modifier.weight(1f),
+                                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (progress != null) Text("${(progress * 100).toInt()}%", fontSize = 11.sp, color = Muted)
+                            }
+                        }
                     }
                 }
             }
@@ -171,6 +181,7 @@ fun App(controller: MusicController) {
             CommandPalette(state, controller, onDismiss = { palette = false },
                 onNavigate = { page = it }, onSettings = { settings = true })
         }
+    }
     }
 }
 
@@ -207,7 +218,7 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
                 TextButton(onClick = { controller.playAll(songs) }, enabled = songs.isNotEmpty()) { Text("Play all") }
             } else {
                 TextButton(onClick = { controller.download(songs) },
-                    enabled = !state.busy && state.downloadId == null && songs.any { it.id !in state.downloaded }) {
+                    enabled = !state.busy && songs.any { it.id !in state.downloaded && it.id !in state.downloadIds }) {
                     Text("Save all")
                 }
             }
@@ -246,8 +257,8 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
                                     }
                                 }
                             } else {
-                                SymbolButton("↓", "Download ${song.title}", { controller.download(listOf(song)) },
-                                    enabled = !state.busy && state.downloadId == null)
+                                SymbolButton(if (song.id in state.downloadIds) "…" else "↓", "Download ${song.title}",
+                                    { controller.download(listOf(song)) }, enabled = !state.busy && song.id !in state.downloadIds)
                             }
                         }
                     }
@@ -287,8 +298,13 @@ private fun Queue(state: MusicState, controller: MusicController, modifier: Modi
                         SwipeAction(enabled = true, label = "Remove  ×", left = true,
                             onSwipe = { controller.removeFromQueue(entry.key) }) {
                             Column(Modifier.background(Ink).padding(vertical = 8.dp)) {
-                                Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                                Text(song.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    TrackTile(song, 42)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                                        Text(song.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                     SymbolButton("↑", "Move ${song.title} up", { controller.moveInQueue(entry.key, -1) },
                                         enabled = entry != state.queue.upcoming.first())
@@ -333,28 +349,17 @@ internal fun SongRow(song: Song, active: Boolean, onClick: () -> Unit, action: @
 }
 
 @Composable
-private fun TrackTile(song: Song, size: Int) {
-    val shades = listOf(0xFF394A37, 0xFF4B4234, 0xFF3C454D, 0xFF4A3D45, 0xFF444B30)
-    val shade = shades[(song.album.hashCode() and Int.MAX_VALUE) % shades.size]
-    Box(Modifier.size(size.dp).clip(RoundedCornerShape(8.dp)).background(Color(shade)),
-        contentAlignment = Alignment.Center) {
-        Text(song.album.take(1).uppercase(), color = Paper.copy(alpha = 0.8f), fontSize = (size / 2).sp,
-            fontWeight = FontWeight.Light)
-    }
-}
-
-@Composable
-private fun NowPlaying(state: MusicState, controller: MusicController) {
+internal fun NowPlaying(state: MusicState, controller: MusicController) {
     val song = state.songs.find { it.id == state.queue.current?.songId }
-    var seeking by remember(song?.id) { mutableStateOf<Float?>(null) }
+    var seeking by remember(state.queue.current?.key) { mutableStateOf<Float?>(null) }
     val duration = state.player.durationMs.takeIf { it > 0 } ?: (song?.duration ?: 0) * 1000L
     val info: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (song != null) {
-                TrackTile(song, 40)
+                TrackTile(song, 48)
                 Spacer(Modifier.width(12.dp))
             }
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text(song?.title ?: "No track selected", maxLines = 1, overflow = TextOverflow.Ellipsis,
                     fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 song?.let { Text(it.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 12.sp) }
@@ -375,7 +380,7 @@ private fun NowPlaying(state: MusicState, controller: MusicController) {
     val progress: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(formatTime(seeking?.toLong() ?: state.player.positionMs), color = Muted, fontSize = 10.sp)
-            Slider((seeking ?: state.player.positionMs.toFloat()).coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
+            PlayerSlider((seeking ?: state.player.positionMs.toFloat()).coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
                 { seeking = it }, enabled = song != null,
                 onValueChangeFinished = { seeking?.let { controller.seek(it.toLong()) }; seeking = null },
                 valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
@@ -384,14 +389,19 @@ private fun NowPlaying(state: MusicState, controller: MusicController) {
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        if (maxWidth > 680.dp) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        val centerWidth = (maxWidth * .44f).coerceAtMost(580.dp)
+        if (maxWidth > 760.dp) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 Box(Modifier.weight(1f)) { info() }
-                Column(Modifier.weight(1.6f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.width(centerWidth),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
                     controls()
                     progress()
                 }
-                CompactVolume(state, controller, Modifier.width(140.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    CompactVolume(state, controller, Modifier.width(132.dp))
+                }
             }
         } else {
             Column {
@@ -418,7 +428,7 @@ private fun CompactVolume(state: MusicState, controller: MusicController, modifi
                 if (event.type == PointerEventType.Scroll) {
                     val delta = event.changes.sumOf { it.scrollDelta.y.toDouble() }.toFloat()
                     if (delta != 0f) {
-                        controller.setVolume(volume - delta * .05f)
+                        controller.setVolume(controller.state.value.settings.volume - delta * .05f)
                         event.changes.forEach { it.consume() }
                     }
                 }
@@ -426,9 +436,28 @@ private fun CompactVolume(state: MusicState, controller: MusicController, modifi
         }
     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("${(volume * 100).toInt()}", fontSize = 10.sp, color = Muted, modifier = Modifier.width(24.dp))
-        Slider(volume, controller::setVolume,
+        PlayerSlider(volume, controller::setVolume,
             modifier = Modifier.weight(1f).height(28.dp).semantics { contentDescription = "Volume, ${(volume * 100).toInt()} percent" })
     }
+}
+
+@Composable
+private fun PlayerSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier,
+    enabled: Boolean = true, valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    onValueChangeFinished: (() -> Unit)? = null) {
+    val slider = remember(valueRange) { SliderState(value, 0, valueRange) }
+    slider.value = value
+    Slider(state = slider, onValueChange = onValueChange, modifier = modifier, enabled = enabled,
+        onValueChangeFinished = onValueChangeFinished,
+        thumb = { Box(Modifier.size(10.dp).background(if (enabled) Lime else Muted, CircleShape)) },
+        track = {
+            val fraction = ((slider.value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+            Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+                drawLine(colors.outline, Offset(0f, center.y), Offset(size.width, center.y), size.height, StrokeCap.Round)
+                drawLine(if (enabled) Lime else Muted, Offset(0f, center.y),
+                    Offset(size.width * fraction, center.y), size.height, StrokeCap.Round)
+            }
+        })
 }
 @Composable
 private fun SwipeAction(

@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,26 +41,35 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
             }
             LazyColumn(Modifier.weight(1f)) {
                 items(state.playlists, key = { it.id }) { playlist ->
-                    Column(Modifier.fillMaxWidth().clickable { selectedId = playlist.id }.padding(vertical = 16.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable { selectedId = playlist.id }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ArtworkTile(playlistArt(playlist, state.songs), playlist.name, 56)
+                        Column(Modifier.weight(1f)) {
                         Text(playlist.name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
                         Text("${playlist.songIds.size} tracks · ${playlist.songIds.count { it in state.downloaded }} on device · " +
                             if (playlist.local) "Local" else "Server",
-                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
         } else {
             val songs = controller.playlistSongs(selected)
             TextButton(onClick = { selectedId = null }) { Text("‹ All playlists") }
-            Text(selected.name, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("${selected.songIds.size} tracks · ${songs.count { it.id in state.downloaded }} on device",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                ArtworkTile(playlistArt(selected, state.songs), selected.name, 80)
+                Column(Modifier.weight(1f)) {
+                    Text(selected.name, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${selected.songIds.size} tracks · ${songs.count { it.id in state.downloaded }} on device",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                }
+            }
             Row {
                 TextButton(onClick = { controller.playAll(songs) }, enabled = songs.isNotEmpty()) { Text("Play") }
                 TextButton(onClick = { controller.playAll(songs, shuffle = true) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
                 TextButton(onClick = { controller.enqueueAll(songs) }, enabled = songs.isNotEmpty()) { Text("Queue") }
-                TextButton(onClick = { controller.download(songs) }, enabled = !state.busy && state.downloadId == null &&
-                    songs.any { it.isLossless && it.id !in state.downloaded }) { Text("Save") }
+                TextButton(onClick = { controller.download(songs) }, enabled = !state.busy &&
+                    songs.any { it.isLossless && it.id !in state.downloaded && it.id !in state.downloadIds }) { Text("Save") }
             }
             Text("Play replaces the queue. Queue appends. Only downloaded tracks play.",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -97,7 +97,11 @@ internal fun SettingsDialog(state: MusicState, controller: MusicController, onDi
                             }
                             OutlinedTextField(draft.discord.imageUrl, {
                                 draft = draft.copy(discord = draft.discord.copy(imageUrl = it.trim()))
-                            }, label = { Text("Image URL (optional, HTTPS)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            }, label = { Text("Cover URL or template (optional, HTTPS)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Text("Album art is automatic for MusicBrainz-tagged releases with Cover Art Archive images. " +
+                                "Otherwise use a public cover URL with {coverArt} or {albumId}. Discord cannot read local files. " +
+                                "The album name appears on the image when Show album is enabled.",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             OutlinedTextField(draft.discord.buttonLabel, {
                                 draft = draft.copy(discord = draft.discord.copy(buttonLabel = it.take(32)))
                             }, label = { Text("Button text (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())

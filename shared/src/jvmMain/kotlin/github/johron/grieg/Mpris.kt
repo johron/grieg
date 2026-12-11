@@ -72,23 +72,28 @@ class Mpris(
     private val busName: String = "org.mpris.MediaPlayer2.grieg",
 ) : MprisRoot, MprisPlayer, Properties, AutoCloseable {
     @Volatile private var connection: DBusConnection? = null
+    @Volatile private var closed = false
     private var observer: Job? = null
     override fun getObjectPath() = MPRIS_PATH
     override fun isRemote() = false
 
     suspend fun start() {
+        if (closed) return
         try {
             withContext(Dispatchers.IO) {
                 val bus = DBusConnectionBuilder.forSessionBus().withShared(false).build()
                 try {
                     bus.exportObject(MPRIS_PATH, this@Mpris)
                     bus.requestBusName(busName)
-                    connection = bus
+                    synchronized(this@Mpris) {
+                        if (closed) bus.close() else connection = bus
+                    }
                 } catch (e: Exception) {
                     bus.close()
                     throw e
                 }
             }
+            if (closed) return
             controller.reportIntegrations(mpris = "Connected · media keys and desktop controls")
             observer = scope.launch(Dispatchers.IO) {
                 var previous: MusicState? = null
@@ -171,13 +176,16 @@ class Mpris(
 
     private fun playerProperties(state: MusicState): Map<String, Variant<*>> {
         val song = state.songs.find { it.id == state.queue.current?.songId }
-        val metadata = if (song == null) emptyMap() else mapOf(
+        val metadata = if (song == null) emptyMap() else buildMap<String, Variant<*>> {
+            putAll(mapOf(
             "mpris:trackid" to Variant(trackPath(state)),
             "mpris:length" to Variant((state.player.durationMs.takeIf { it > 0 } ?: song.duration * 1000L) * 1000L),
             "xesam:title" to Variant(song.title),
             "xesam:artist" to Variant(listOf(song.artist), "as"),
             "xesam:album" to Variant(song.album),
-        )
+            ))
+            state.artwork[song.coverArt]?.localUri?.let { put("mpris:artUrl", Variant(it)) }
+        }
         return mapOf(
             "PlaybackStatus" to Variant(if (song == null) "Stopped" else if (state.player.playing) "Playing" else "Paused"),
             "Metadata" to Variant(metadata, "a{sv}"),
@@ -192,8 +200,11 @@ class Mpris(
     }
 
     override fun close() {
-        observer?.cancel()
-        runCatching { connection?.close() }
-        connection = null
+        val bus = synchronized(this) {
+            closed = true
+            observer?.cancel()
+            connection.also { connection = null }
+        }
+        runCatching { bus?.close() }
     }
 }

@@ -3,10 +3,13 @@ package github.johron.grieg
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.serialization.json.*
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.net.URI
 import java.nio.file.Files
 import java.security.MessageDigest
 import kotlin.test.*
@@ -20,6 +23,9 @@ class SubsonicRepositoryTest {
     private var shortDownload = false
     private var failListenBrainz = false
     private var failPlaylist = false
+    private var failArtwork = false
+    private val image = java.util.Base64.getDecoder().decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=")
     private val listens = mutableListOf<Pair<String, String>>()
     private val audio = byteArrayOf(0x66, 0x4c, 0x61, 0x43, 1, 2, 3, 4)
     private val url get() = "http://127.0.0.1:${server.address.port}/music"
@@ -41,7 +47,7 @@ class SubsonicRepositoryTest {
                 "search3" -> {
                     val songs = if (query["songOffset"] == "0") """
                         [{"id":"../../track?1","title":"First","artist":"Artist","album":"Album","duration":180,
-                          "suffix":"flac","contentType":"audio/flac","size":8}]
+                          "suffix":"flac","contentType":"audio/flac","size":8,"coverArt":"../../cover?1","albumId":"album-1"}]
                     """ else "[]"
                     respond(exchange, """{"status":"ok","searchResult3":{"song":$songs}}""")
                 }
@@ -55,12 +61,22 @@ class SubsonicRepositoryTest {
                     """{"status":"failed","error":{"code":0,"message":"Try later"}}""" else """{"status":"ok"}""")
                 "getPlaylists" -> respond(exchange, """{"status":"ok","playlists":{"playlist":[{"id":"mix","name":"My server mix"}]}}""")
                 "getPlaylist" -> respond(exchange, if (failPlaylist) """{"status":"failed","error":{"message":"Offline"}}""" else """
-                    {"status":"ok","playlist":{"id":"mix","name":"My server mix","entry":[
+                    {"status":"ok","playlist":{"id":"mix","name":"My server mix","coverArt":"playlist-mix","entry":[
                       {"id":"../../track?1","title":"First","artist":"Artist","album":"Album","duration":180,"suffix":"flac","size":8},
                       {"id":"extra","title":"Extra","artist":"Second artist","album":"Other album","duration":120,"suffix":"flac","size":8},
                       {"id":"../../track?1","title":"First","artist":"Artist","album":"Album","duration":180,"suffix":"flac","size":8}
                     ]}}
                 """)
+                "getCoverArt" -> {
+                    if (failArtwork) respond(exchange, """{"status":"failed","error":{"message":"No artwork"}}""")
+                    else {
+                        exchange.responseHeaders.add("Content-Type", "image/png")
+                        exchange.sendResponseHeaders(200, image.size.toLong())
+                        exchange.responseBody.use { it.write(image) }
+                    }
+                }
+                "getAlbum" -> respond(exchange,
+                    """{"status":"ok","album":{"musicBrainzId":"12345678-1234-1234-1234-123456789abc"}}""")
                 else -> exchange.sendResponseHeaders(404, -1)
             }
             exchange.close()
@@ -89,6 +105,42 @@ class SubsonicRepositoryTest {
         exchange.responseHeaders.add("Content-Type", "application/json")
         exchange.sendResponseHeaders(200, bytes.size.toLong())
         exchange.responseBody.use { it.write(bytes) }
+    }
+
+    @Test
+    fun artworkIsDeduplicatedAccountScopedAndAvailableOffline(): Unit = runBlocking {
+        repository.connect(url, "user", "secret")
+        val song = repository.refresh().single()
+        val playlist = repository.refreshPlaylists().playlists.single()
+        val results = List(4) { async { repository.artwork(song.coverArt) } }.awaitAll()
+        assertEquals(1, results.distinct().size)
+        val uri = assertNotNull(results.first()?.localUri)
+        assertContentEquals(image, File(URI(uri)).readBytes())
+        assertTrue(File(URI(uri)).canonicalPath.startsWith(root.canonicalPath + File.separator))
+        assertEquals(1, requests.count { it.first == "getCoverArt" })
+        assertNotNull(repository.artwork(playlist.coverArt))
+        val public = repository.publicAlbumArt(song.albumId)
+        assertEquals("https://coverartarchive.org/release/12345678-1234-1234-1234-123456789abc/front-500", public)
+        repository.connect(url, "other-account", "secret")
+        assertNotEquals(uri, repository.artwork(song.coverArt)?.localUri)
+        repository.connect(url, "user", "secret")
+        val restarted = SubsonicRepository(root)
+        val restored = restarted.restore()
+        assertEquals(song.coverArt, restored.songs.first { it.id == song.id }.coverArt)
+        assertEquals(playlist.coverArt, restored.playlists.single().coverArt)
+        server.stop(0)
+        assertEquals(uri, restarted.artwork(song.coverArt)?.localUri)
+        assertEquals(public, restarted.publicAlbumArt(song.albumId))
+    }
+
+    @Test
+    fun failedArtworkIsNotCachedAndCanBeRetried(): Unit = runBlocking {
+        repository.connect(url, "user", "secret")
+        failArtwork = true
+        assertFailsWith<IllegalStateException> { repository.artwork("cover") }
+        assertTrue(root.walkTopDown().none { it.extension in listOf("part", "image") })
+        failArtwork = false
+        assertNotNull(repository.artwork("cover")?.localUri)
     }
 
     @Test

@@ -3,6 +3,10 @@ package github.johron.grieg
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.update as updateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,8 +21,10 @@ data class MusicState(
     val player: PlayerState = PlayerState(),
     val busy: Boolean = false,
     val status: String? = null,
-    val downloadId: String? = null,
-    val downloadProgress: Float? = null,
+    val downloadIds: Set<String> = emptySet(),
+    val activeDownloads: Map<String, Float?> = emptyMap(),
+    val artwork: Map<String, Artwork> = emptyMap(),
+    val publicAlbumArt: Map<String, String> = emptyMap(),
     val pendingScrobbles: Int = 0,
     val notice: String? = null,
     val playlists: List<Playlist> = emptyList(),
@@ -27,19 +33,26 @@ data class MusicState(
     val submittingScrobbles: Boolean = false,
     val mprisStatus: String = "Starting…",
     val discordStatus: String = "Disabled",
-)
+) {
+    val downloadId get() = downloadIds.firstOrNull()
+}
 
 class MusicController(
     private val repository: MusicRepository,
     private val player: LocalPlayer,
-    private val scope: CoroutineScope,
+    parentScope: CoroutineScope,
     val desktopIntegrationsAvailable: Boolean = false,
 ) {
+    private val lifetime = SupervisorJob(parentScope.coroutineContext[Job])
+    private val scope = CoroutineScope(parentScope.coroutineContext + lifetime)
     val downloadLocation get() = repository.downloadLocation
     private val mutableState = MutableStateFlow(MusicState())
     val state = mutableState.asStateFlow()
     private val queueLock = Mutex()
-    private var downloadJob: Job? = null
+    private val pendingDownloads = ArrayDeque<Song>()
+    private val downloadJobs = mutableMapOf<String, Job>()
+    private var artworkJob: Job? = null
+    private var closed = false
     private var previousPosition = 0L
     private var previousPlaying = false
     private var ticks = 0
@@ -56,12 +69,67 @@ class MusicController(
                 }
             }
             update { copy(ready = true) }
+            cacheArtwork()
             flush()
+        }
+
+        scope.launch {
+            state.map {
+                Triple(
+                    it.songs.find { song ->
+                        song.id == it.queue.current?.songId
+                    }?.albumId,
+                    it.settings.discord.enabled,
+                    it.account
+                )
+            }.distinctUntilChanged().collectLatest { (album, enabled, account) ->
+
+                println("[Artwork] Discord enabled: $enabled")
+                println("[Artwork] Account available: ${account != null}")
+                println("[Artwork] Album ID: $album")
+
+                if (!enabled || account == null)
+                    return@collectLatest
+
+                val albumId = album.orEmpty()
+
+                if (albumId.isBlank() ||
+                    albumId in state.value.publicAlbumArt
+                ) return@collectLatest
+
+                try {
+                    println("[Artwork] Calling repository")
+
+                    val url = repository.publicAlbumArt(albumId)
+
+                    println("[Artwork] Resolved: ${url != null}")
+
+                    if (url != null && state.value.account == account) {
+                        update {
+                            copy(
+                                publicAlbumArt = publicAlbumArt +
+                                        (albumId to url)
+                            )
+                        }
+                        println("[Artwork] Cache updated")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    println("[Artwork] Error: ${e::class.simpleName}")
+                }
+            }
         }
         scope.launch {
             player.state.collect { playback ->
                 update { copy(player = playback) }
             }
+        }
+        scope.launch {
+            state.map { current ->
+                val cover = current.songs.find { it.id == current.queue.current?.songId }?.coverArt
+                current.queue.current?.key to current.artwork[cover]?.localUri
+            }.distinctUntilChanged().collect { (_, uri) -> player.setArtwork(uri) }
         }
         scope.launch {
             while (isActive) {
@@ -84,10 +152,18 @@ class MusicController(
                         if (settings.scrobblingEnabled && song != null && threshold != null && !queue.scrobbled && queue.listenedMs >= threshold) {
                             val marked = queue.copy(scrobbled = true)
                             repository.enqueueScrobble(
-                                Scrobble(queue.current!!.key, song.id, repository.now(),
+                                Scrobble(
+                                    queue.current!!.key,
+                                    song.id,
+                                    repository.now(),
                                     serverPending = settings.serverScrobbling,
                                     listenBrainzPending = settings.listenBrainzEnabled && settings.listenBrainzToken.isNotBlank(),
-                                    title = song.title, artist = song.artist, album = song.album, duration = song.duration), marked,
+                                    title = song.title,
+                                    artist = song.artist,
+                                    album = song.album,
+                                    duration = song.duration
+                                ),
+                                marked,
                             )
                             update { copy(queue = marked, pendingScrobbles = pendingScrobbles + 1) }
                         }
@@ -106,9 +182,11 @@ class MusicController(
 
     private fun applySnapshot(snapshot: LibrarySnapshot) {
         update {
-            copy(account = snapshot.account, songs = snapshot.songs, downloaded = snapshot.downloaded,
+            copy(
+                account = snapshot.account, songs = snapshot.songs, downloaded = snapshot.downloaded,
                 queue = snapshot.queue, pendingScrobbles = snapshot.pendingScrobbles,
-                playlists = snapshot.playlists, settings = snapshot.settings)
+                playlists = snapshot.playlists, settings = snapshot.settings
+            )
         }
         player.setVolume(snapshot.settings.volume)
     }
@@ -135,15 +213,49 @@ class MusicController(
             }
         }
     }
+
     fun currentSong() = state.value.songs.find { it.id == state.value.queue.current?.songId }
+
+    private fun cacheArtwork() {
+        artworkJob?.cancel()
+        val snapshot = state.value
+        if (snapshot.account == null) return
+        val ids = (snapshot.songs.map { it.coverArt } + snapshot.playlists.map { it.coverArt })
+            .filter { it.isNotBlank() }.distinct()
+        artworkJob = scope.launch {
+            val channel = Channel<String>(3)
+            launch {
+                try {
+                    ids.forEach { channel.send(it) }
+                } finally {
+                    channel.close()
+                }
+            }
+            repeat(3) {
+                launch {
+                    for (id in channel) {
+                        try {
+                            val art = repository.artwork(id) ?: continue
+                            if (state.value.account == snapshot.account) update { copy(artwork = artwork + (id to art)) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) { /* Keep the fallback; sync retries missing covers. */
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun entry(song: Song) = QueueEntry("${repository.now()}-${Random.nextLong()}", song.id)
 
     fun connect(url: String, username: String, password: String) {
-        if (state.value.busy || downloadJob?.isActive == true) return
+        if (closed || state.value.busy || state.value.downloadIds.isNotEmpty()) return
+        update { copy(busy = true, status = "Connecting…") }
         scope.launch {
-            update { copy(busy = true, status = "Connecting…") }
             try {
                 attempt {
+                    artworkJob?.cancelAndJoin()
                     queueLock.withLock {
                         repository.saveQueue(state.value.queue)
                         val snapshot = repository.connect(url, username, password)
@@ -151,6 +263,7 @@ class MusicController(
                         previousPosition = 0
                         previousPlaying = false
                         applySnapshot(snapshot)
+                        update { copy(artwork = emptyMap(), publicAlbumArt = emptyMap()) }
                         currentSong()?.let { song ->
                             repository.localPath(song)?.let { player.load(it, song, snapshot.queue.positionMs, false) }
                         }
@@ -159,6 +272,7 @@ class MusicController(
                     val songs = repository.refresh()
                     update { copy(songs = songs) }
                     syncPlaylists()
+                    cacheArtwork()
                     flush()
                 }
             } finally {
@@ -168,14 +282,15 @@ class MusicController(
     }
 
     fun refresh() {
-        if (state.value.busy || state.value.account == null) return
+        if (closed || state.value.busy || state.value.account == null) return
+        update { copy(busy = true, status = "Syncing library…") }
         scope.launch {
-            update { copy(busy = true, status = "Syncing library…") }
             try {
                 attempt {
                     val songs = repository.refresh()
                     update { copy(songs = songs) }
                     syncPlaylists()
+                    cacheArtwork()
                 }
                 flush()
             } finally {
@@ -185,41 +300,63 @@ class MusicController(
     }
 
     fun download(songs: List<Song>) {
-        if (downloadJob?.isActive == true || state.value.busy) return
-        val pending = songs.filter { it.isLossless && it.id !in state.value.downloaded }.distinctBy { it.id }
+        if (closed || state.value.busy) return
+        val pending = songs.filter {
+            it.isLossless && it.id !in state.value.downloaded &&
+                    it.id !in state.value.downloadIds
+        }.distinctBy { it.id }
         if (pending.isEmpty() && songs.any { !it.isLossless && it.id !in state.value.downloaded }) {
             update { copy(notice = "Only original lossless tracks can be downloaded.") }
             return
         }
-        downloadJob = scope.launch {
-            try {
-                for (song in pending) {
-                    update { copy(downloadId = song.id, downloadProgress = null) }
+        pendingDownloads.addAll(pending)
+        update { copy(downloadIds = downloadIds + pending.map { it.id }) }
+        startDownloads()
+    }
+
+    private fun startDownloads() {
+        while (!closed && downloadJobs.size < 3 && pendingDownloads.isNotEmpty()) {
+            val song = pendingDownloads.removeFirst()
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    update { copy(activeDownloads = activeDownloads + (song.id to null)) }
                     repository.download(song) { bytes, total ->
-                        mutableState.value = mutableState.value.copy(
-                            downloadProgress = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else null,
-                        )
+                        update {
+                            copy(
+                                activeDownloads = activeDownloads +
+                                        (song.id to if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else null)
+                            )
+                        }
                     }
                     update { copy(downloaded = downloaded + song.id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    update { copy(notice = "${song.title}: ${e.message ?: "Download failed"}") }
+                } finally {
+                    downloadJobs.remove(song.id)
+                    update { copy(downloadIds = downloadIds - song.id, activeDownloads = activeDownloads - song.id) }
+                    startDownloads()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                update { copy(notice = e.message ?: "Download failed. Try again.") }
-            } finally {
-                update { copy(downloadId = null, downloadProgress = null) }
             }
+            downloadJobs[song.id] = job
+            job.start()
         }
     }
 
-    fun cancelDownload() { downloadJob?.cancel() }
+    fun cancelDownload() {
+        pendingDownloads.clear()
+        update { copy(downloadIds = downloadJobs.keys.toSet()) }
+        downloadJobs.values.toList().forEach { it.cancel() }
+    }
 
     fun removeDownload(song: Song) {
         scope.launch {
             attempt {
                 queueLock.withLock {
                     if (state.value.queue.current?.songId == song.id ||
-                        state.value.queue.upcoming.any { it.songId == song.id }) {
+                        state.value.queue.upcoming.any { it.songId == song.id }
+                    ) {
                         update { copy(notice = "Remove this track from playback and the queue first.") }
                         return@withLock
                     }
@@ -260,8 +397,12 @@ class MusicController(
 
     fun enqueueAll(songs: List<Song>) = editQueue {
         val entries = songs.filter { it.id in state.value.downloaded }.map(::entry)
-        update { copy(queue = queue.copy(upcoming = queue.upcoming + entries),
-            notice = "Added ${entries.size} tracks to queue") }
+        update {
+            copy(
+                queue = queue.copy(upcoming = queue.upcoming + entries),
+                notice = "Added ${entries.size} tracks to queue"
+            )
+        }
         reportSkipped(songs.size - entries.size, entries.isEmpty())
     }
 
@@ -277,9 +418,17 @@ class MusicController(
 
     fun shuffleQueue() = editQueue {
         val artists = state.value.songs.associate { it.id to it.artist }
-        update { copy(queue = queue.copy(upcoming = humanShuffle(queue.upcoming,
-            { artists[it.songId].orEmpty() }, artists[queue.current?.songId])),
-            notice = "Queue shuffled · artists spaced out") }
+        update {
+            copy(
+                queue = queue.copy(
+                    upcoming = humanShuffle(
+                        queue.upcoming,
+                        { artists[it.songId].orEmpty() }, artists[queue.current?.songId]
+                    )
+                ),
+                notice = "Queue shuffled · artists spaced out"
+            )
+        }
     }
 
     private suspend fun syncPlaylists() {
@@ -307,17 +456,23 @@ class MusicController(
     }
 
     fun saveSettings(settings: AppSettings) {
-        val normalized = settings.copy(volume = settings.volume.coerceIn(0f, 1f),
-            listenBrainzToken = settings.listenBrainzToken.trim(), listenedPercent = settings.listenedPercent.coerceIn(1, 100),
+        if (closed) return
+        val normalized = settings.copy(
+            volume = settings.volume.coerceIn(0f, 1f),
+            listenBrainzToken = settings.listenBrainzToken.trim(),
+            listenedPercent = settings.listenedPercent.coerceIn(1, 100),
             scrobbleCapSeconds = settings.scrobbleCapSeconds.coerceIn(1, 1200),
-            minimumTrackSeconds = settings.minimumTrackSeconds.coerceIn(0, 300))
+            minimumTrackSeconds = settings.minimumTrackSeconds.coerceIn(0, 300)
+        )
         update { copy(settings = normalized) }
         player.setVolume(normalized.volume)
         settingsJob?.cancel()
-        settingsJob = scope.launch { attempt { settingsLock.withLock { repository.saveSettings(state.value.settings) } } }
+        settingsJob =
+            scope.launch { attempt { settingsLock.withLock { repository.saveSettings(state.value.settings) } } }
     }
 
     fun setVolume(volume: Float) {
+        if (closed || !volume.isFinite()) return
         val value = volume.coerceIn(0f, 1f)
         update { copy(settings = settings.copy(volume = value)) }
         player.setVolume(value)
@@ -333,25 +488,34 @@ class MusicController(
         seek((state.value.player.positionMs + deltaMs).coerceIn(0, duration))
     }
 
-    fun retryScrobbles() { scope.launch { flush() } }
+    fun retryScrobbles() {
+        scope.launch { flush() }
+    }
 
     fun resumePlayback() {
         if (!state.value.player.playing) togglePlayback()
     }
-    fun pausePlayback() = player.pause()
+
+    fun pausePlayback() {
+        if (!closed) player.pause()
+    }
+
     fun stopPlayback() = editQueue {
         player.stop()
         update { copy(queue = PlaybackQueue(upcoming = queue.upcoming)) }
         previousPlaying = false
         previousPosition = 0
     }
+
     fun togglePlayback() {
+        if (closed) return
         if (state.value.player.playing) player.pause()
         else if (state.value.queue.current != null) player.play()
         else next()
     }
 
     fun seek(positionMs: Long) {
+        if (closed) return
         previousPosition = positionMs
         player.seek(positionMs)
     }
@@ -400,7 +564,13 @@ class MusicController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val pending = repository.pendingScrobbles()
+            val pending = try {
+                repository.pendingScrobbles()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                state.value.pendingScrobbles
+            }
             update { copy(pendingScrobbles = pending, scrobbleError = e.message ?: "Submission failed. Will retry.") }
         } finally {
             update { copy(submittingScrobbles = false) }
@@ -409,10 +579,16 @@ class MusicController(
     }
 
     suspend fun close() {
-        downloadJob?.cancelAndJoin()
-        settingsJob?.cancelAndJoin()
-        settingsLock.withLock { repository.saveSettings(state.value.settings) }
-        queueLock.withLock { repository.saveQueue(state.value.queue) }
-        player.close()
+        if (closed) return
+        closed = true
+        player.pause()
+        pendingDownloads.clear()
+        lifetime.cancelAndJoin()
+        try {
+            repository.saveSettings(state.value.settings)
+            repository.saveQueue(state.value.queue)
+        } finally {
+            player.close()
+        }
     }
 }

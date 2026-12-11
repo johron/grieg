@@ -50,6 +50,7 @@ kotlin {
             implementation(libs.androidx.lifecycle.viewmodelCompose)
             implementation(libs.androidx.lifecycle.runtimeCompose)
             implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.coil.compose)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -68,6 +69,9 @@ kotlin {
             implementation(libs.kotlinx.coroutinesSwing)
             api(libs.dbus.core)
             implementation(libs.dbus.transport)
+        }
+        jvmTest.dependencies {
+            implementation(libs.compose.uiTest)
         }
         getByName("androidDeviceTest").dependencies {
             implementation(libs.androidx.testRunner)

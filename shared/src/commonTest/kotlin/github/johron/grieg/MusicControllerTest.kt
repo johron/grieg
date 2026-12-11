@@ -1,12 +1,80 @@
 package github.johron.grieg
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MusicControllerTest {
+    @Test
+    fun downloadsAreBoundedDeduplicatedAndFailuresDoNotStopTheQueue() = runTest {
+        val repository = FakeRepository()
+        var active = 0
+        var peak = 0
+        val started = mutableListOf<String>()
+        repository.downloadAction = { song ->
+            started += song.id
+            active++
+            peak = maxOf(peak, active)
+            try {
+                delay(1000)
+                if (song.id == "2") error("Network failure")
+            } finally { active-- }
+        }
+        val controller = MusicController(repository, FakePlayer(), backgroundScope)
+        runCurrent()
+        val songs = (1..6).map { repository.song.copy(id = "$it") }
+        controller.download(songs.take(4))
+        controller.download(songs) // Append during an active batch; existing IDs are ignored.
+        runCurrent()
+        assertEquals(3, active)
+        assertEquals(6, controller.state.value.downloadIds.size)
+        advanceTimeBy(2500)
+        runCurrent()
+        assertEquals(3, peak)
+        assertEquals(6, started.distinct().size)
+        assertEquals(6, started.size)
+        assertTrue(controller.state.value.downloadIds.isEmpty())
+        assertTrue(controller.state.value.downloaded.containsAll(listOf("1", "3", "4", "5", "6")))
+        assertFalse("2" in controller.state.value.downloaded)
+    }
+
+    @Test
+    fun cancellationClearsWaitingTracksAndShutdownIsIdempotent() = runTest {
+        val repository = FakeRepository()
+        val gate = CompletableDeferred<Unit>()
+        var started = 0
+        repository.downloadAction = { started++; gate.await() }
+        val player = FakePlayer()
+        val controller = MusicController(repository, player, backgroundScope)
+        runCurrent()
+        val songs = (1..8).map { repository.song.copy(id = "$it") }
+        controller.download(songs)
+        runCurrent()
+        controller.cancelDownload()
+        runCurrent()
+        assertEquals(3, started)
+        assertTrue(controller.state.value.downloadIds.isEmpty())
+        controller.download(songs.take(1))
+        runCurrent()
+        assertEquals(4, started)
+        controller.close()
+        controller.close()
+        val saved = repository.queueSaves
+        gate.complete(Unit)
+        advanceTimeBy(6000)
+        runCurrent()
+        assertEquals(1, player.closes)
+        assertEquals(saved, repository.queueSaves)
+        assertFalse("1" in controller.state.value.downloaded)
+        controller.download(songs)
+        runCurrent()
+        assertEquals(4, started)
+    }
+
     @Test
     fun seekingDoesNotScrobbleButListeningDoesAndOnlyOnce() = runTest {
         val repository = FakeRepository()
@@ -112,6 +180,7 @@ class MusicControllerTest {
         override val state = MutableStateFlow(PlayerState())
         var loadedPath: String? = null
         var appliedVolume = 1f
+        var closes = 0
         override fun load(path: String, song: Song, positionMs: Long, play: Boolean) {
             loadedPath = path
             state.value = PlayerState(playing = play, positionMs = positionMs, durationMs = song.duration * 1000L)
@@ -121,7 +190,7 @@ class MusicControllerTest {
         override fun seek(positionMs: Long) { state.value = state.value.copy(positionMs = positionMs) }
         override fun setVolume(volume: Float) { appliedVolume = volume }
         override fun stop() { state.value = PlayerState() }
-        override fun close() = Unit
+        override fun close() { closes++ }
     }
 
     private class FakeRepository : MusicRepository {
@@ -129,6 +198,8 @@ class MusicControllerTest {
         val scrobbles = mutableListOf<Scrobble>()
         var playlists = emptyList<Playlist>()
         var preferences = AppSettings()
+        var queueSaves = 0
+        var downloadAction: suspend (Song) -> Unit = {}
         override suspend fun restore() = LibrarySnapshot(songs = listOf(song), downloaded = setOf(song.id))
         override suspend fun connect(url: String, username: String, password: String) = restore()
         override suspend fun refresh() = listOf(song)
@@ -136,10 +207,10 @@ class MusicControllerTest {
         override suspend fun saveLocalPlaylist(playlist: Playlist) { playlists = playlists.filterNot { it.id == playlist.id } + playlist }
         override suspend fun deleteLocalPlaylist(id: String) { playlists = playlists.filterNot { it.id == id } }
         override suspend fun saveSettings(settings: AppSettings) { preferences = settings }
-        override suspend fun download(song: Song, progress: (Long, Long) -> Unit) = Unit
+        override suspend fun download(song: Song, progress: (Long, Long) -> Unit) = downloadAction(song)
         override suspend fun deleteDownload(song: Song) = Unit
         override fun localPath(song: Song) = if (song.id == this.song.id) "/local/file.flac" else null
-        override suspend fun saveQueue(queue: PlaybackQueue) = Unit
+        override suspend fun saveQueue(queue: PlaybackQueue) { queueSaves++ }
         override suspend fun enqueueScrobble(scrobble: Scrobble, queue: PlaybackQueue) { scrobbles += scrobble }
         override suspend fun flushScrobbles() = 0
         override suspend fun pendingScrobbles() = scrobbles.size
