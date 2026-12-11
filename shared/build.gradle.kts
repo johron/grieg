@@ -69,6 +69,8 @@ kotlin {
             implementation(libs.kotlinx.coroutinesSwing)
             api(libs.dbus.core)
             implementation(libs.dbus.transport)
+
+            implementation("org.slf4j:slf4j-simple:2.0.17")
         }
         jvmTest.dependencies {
             implementation(libs.compose.uiTest)

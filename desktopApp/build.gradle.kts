@@ -25,5 +25,9 @@ compose.desktop {
             packageName = "github.johron.grieg"
             packageVersion = "1.0.0"
         }
+
+        buildTypes.release.proguard {
+            isEnabled.set(false)
+        }
     }
 }

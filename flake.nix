@@ -1,5 +1,5 @@
 {
-  description = "Kotlin Multiplatform (KMP) Development Environment";
+  description = "Grieg - A modern Subsonic music player";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -12,7 +12,7 @@
       nixpkgs,
       flake-utils,
     }:
-    flake-utils.lib.eachDefaultSystem (
+    flake-utils.lib.eachSystem [ "x86_64-linux" ] (
       system:
       let
         pkgs = import nixpkgs {
@@ -41,28 +41,99 @@
         };
 
         androidSdk = androidComposition.androidsdk;
-        # Note: Your build used JDK 21; switch to pkgs.jdk21 if your project requires it
         jdk = pkgs.jdk21;
 
-        # Libraries required by Compose Desktop / Skiko and AWT/Swing
         runtimeLibs = with pkgs; [
           libGL
           mesa
           fontconfig
           freetype
-          xorg.libX11
-          xorg.libXext
-          xorg.libXi
-          xorg.libXrender
-          xorg.libXtst
-          xorg.libXrandr
-          xorg.libXcursor
+
+          libx11
+          libxext
+          libxi
+          libxrender
+          libxtst
+          libxrandr
+          libxcursor
+
           wayland
           libxkbcommon
           vlc
+
+          stdenv.cc.cc.lib
+          alsa-lib
+          libpulseaudio
         ];
+
+        grieg = pkgs.stdenvNoCC.mkDerivation {
+          pname = "grieg";
+          version = "0.1.0";
+
+          src = pkgs.fetchurl {
+            url = "https://github.com/johron/grieg/releases/download/0.1.0/grieg-linux-x86_64.jar";
+            hash = "sha256-1y47XrXvo7FyaF4/e/+7jjPTBKxTUK2tnGFLZ5jRA58=";
+          };
+
+          dontUnpack = true;
+
+          nativeBuildInputs = [
+            pkgs.makeWrapper
+          ];
+
+          installPhase = ''
+            runHook preInstall
+
+            mkdir -p $out/bin
+            mkdir -p $out/share/grieg
+
+            cp $src $out/share/grieg/grieg.jar
+
+            makeWrapper ${jdk}/bin/java $out/bin/grieg \
+              --add-flags "-Djna.library.path=${pkgs.lib.makeLibraryPath [ pkgs.vlc ]}" \
+              --add-flags "-jar $out/share/grieg/grieg.jar" \
+              --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
+              --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.vlc ]}"
+
+            mkdir -p $out/share/applications
+
+            cat > $out/share/applications/grieg.desktop <<EOF
+            [Desktop Entry]
+            Name=Grieg
+            Comment=A modern Subsonic music player
+            Exec=$out/bin/grieg
+            Icon=grieg
+            Terminal=false
+            Type=Application
+            Categories=AudioVideo;Audio;Player;
+            EOF
+
+            runHook postInstall
+          '';
+
+          meta = {
+            description = "A modern Subsonic music player";
+            homepage = "https://github.com/johron/grieg";
+            mainProgram = "grieg";
+            platforms = [ "x86_64-linux" ];
+          };
+        };
+
       in
       {
+        # Nix distribution
+        packages = {
+          default = grieg;
+          grieg = grieg;
+        };
+
+        # nix run
+        apps.default = {
+          type = "app";
+          program = "${grieg}/bin/grieg";
+        };
+
+        # Development environment
         devShells.default = pkgs.mkShell {
           buildInputs = [
             jdk
@@ -71,7 +142,8 @@
             androidSdk
             pkgs.android-tools
             pkgs.vlc
-          ] ++ runtimeLibs;
+          ]
+          ++ runtimeLibs;
 
           JAVA_HOME = "${jdk.home}";
           ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
@@ -79,11 +151,9 @@
 
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
 
-          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidSdk}/libexec/android-sdk/build-tools/35.0.0/aapt2";
-
           shellHook = ''
             export PATH="$ANDROID_HOME/platform-tools:$PATH"
-            echo "KMP Dev Environment Loaded"
+            echo "Grieg Dev Environment Loaded"
             echo "JAVA_HOME: $JAVA_HOME"
             echo "ANDROID_HOME: $ANDROID_HOME"
           '';
