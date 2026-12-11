@@ -131,6 +131,10 @@ class DesktopIntegrationsTest {
             val metadata = values["Metadata"]?.value as Map<*, *>
             assertTrue(metadata.containsKey("xesam:title"))
             assertEquals("file:///local-cover.png", (metadata["mpris:artUrl"] as org.freedesktop.dbus.types.Variant<*>).value)
+            // Widgets/playerctl query Metadata directly, not only via GetAll. Preserve a{sv}.
+            val directMetadata = props.Get<Map<String, Any>>(
+                "org.mpris.MediaPlayer2.Player", "Metadata")
+            assertEquals("file:///local-cover.png", directMetadata["mpris:artUrl"])
             props.Set("org.mpris.MediaPlayer2.Player", "Volume", .25)
             withTimeout(5000) { controller.state.first { it.settings.volume == .25f } }
             assertEquals(.25, props.Get<Double>("org.mpris.MediaPlayer2.Player", "Volume"))
@@ -150,6 +154,8 @@ class DesktopIntegrationsTest {
             remote.Stop()
             withTimeout(5000) { controller.state.first { it.queue.current == null } }
             assertEquals("Stopped", props.Get<String>("org.mpris.MediaPlayer2.Player", "PlaybackStatus"))
+            assertTrue(props.Get<Map<String, Any>>(
+                "org.mpris.MediaPlayer2.Player", "Metadata").isEmpty())
         } finally {
             mpris.close()
             bus.close()
@@ -188,7 +194,8 @@ class DesktopIntegrationsTest {
     private class TestRepository(private val song: Song) : MusicRepository {
         override suspend fun restore() = LibrarySnapshot(songs = listOf(song), downloaded = setOf(song.id),
             account = ServerAccount("https://example.com", "user", "token", "salt"))
-        override suspend fun artwork(coverArt: String) = Artwork("file:///local-cover.png")
+        // Exercise the single-slash URI produced by older artwork caches.
+        override suspend fun artwork(coverArt: String) = Artwork("file:/local-cover.png")
         override suspend fun connect(url: String, username: String, password: String) = restore()
         override suspend fun refresh() = listOf(song)
         override suspend fun refreshPlaylists() = PlaylistCatalog(emptyList(), listOf(song))

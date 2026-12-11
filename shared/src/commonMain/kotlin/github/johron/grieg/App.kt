@@ -11,7 +11,6 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -69,13 +68,19 @@ fun App(controller: MusicController) {
     CompositionLocalProvider(LocalArtwork provides state.artwork) {
     MaterialTheme(colorScheme = colors) {
         if (state.account == null) {
-            Box(Modifier.fillMaxSize().background(Ink).safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
+            val loginScroll = rememberScrollState()
+            Box(Modifier.fillMaxSize().background(Ink).safeDrawingPadding().imePadding()) {
+            Box(Modifier.fillMaxSize().padding(end = 12.dp).verticalScroll(loginScroll).padding(24.dp),
                 contentAlignment = Alignment.Center) {
                 Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("Grieg", fontSize = 24.sp, fontWeight = FontWeight.Medium)
                     ServerConnectionForm(state, controller)
                 }
+            }
+            Box(Modifier.matchParentSize()) {
+                PlatformScrollbar(loginScroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            }
             }
             return@MaterialTheme
         }
@@ -192,14 +197,14 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
     DisposableEffect(Unit) { onDispose { onTextFocus(false) } }
     val songs = remember(state.songs, state.downloaded, onDevice, query) {
         state.songs.filter {
-            (if (onDevice) it.id in state.downloaded else it.isLossless) &&
+            (if (onDevice) it.id in state.downloaded else true) &&
                 (query.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(query, ignoreCase = true))
         }
     }
     Column(modifier.fillMaxHeight()) {
         Text("Your library", fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp)
         Spacer(Modifier.height(6.dp))
-        Text("${state.downloaded.size} tracks on device  ·  Original quality", color = Muted, fontSize = 12.sp)
+        Text("${state.downloaded.size} on device · ${state.songs.size} in library · Original quality", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(20.dp))
         OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().onFocusChanged { onTextFocus(it.isFocused) }, singleLine = true,
             placeholder = { Text("Find a track, artist or album") }, shape = RoundedCornerShape(12.dp))
@@ -211,28 +216,28 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
             TextButton(onClick = controller::refresh, enabled = !state.busy) { Text("Sync") }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (onDevice) "READY WHEN YOU ARE" else "LOSSLESS ORIGINALS",
+            Text(if (onDevice) "READY WHEN YOU ARE" else "SERVER ORIGINALS",
                 fontSize = 10.sp, letterSpacing = 1.5.sp, color = Muted, modifier = Modifier.weight(1f))
             if (onDevice) {
                 TextButton(onClick = { controller.playAll(songs, shuffle = true) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
                 TextButton(onClick = { controller.playAll(songs) }, enabled = songs.isNotEmpty()) { Text("Play all") }
             } else {
                 TextButton(onClick = { controller.download(songs) },
-                    enabled = !state.busy && songs.any { it.id !in state.downloaded && it.id !in state.downloadIds }) {
-                    Text("Save all")
+                    enabled = !state.busy && !state.checkingDownloads && songs.any { it.id !in state.downloadIds }) {
+                    Text(if (state.checkingDownloads) "Checking…" else if (songs.any { it.id !in state.downloaded }) "Save all" else "Check downloads")
                 }
             }
         }
         if (songs.isEmpty()) {
             EmptyState(
-                if (query.isNotBlank()) "Nothing here matches." else if (onDevice) "Make yourself at home." else "No lossless tracks yet.",
+                if (query.isNotBlank()) "Nothing here matches." else if (onDevice) "Make yourself at home." else "No tracks yet.",
                 if (query.isNotBlank()) "Try another title, artist or album."
                 else if (onDevice) "Open Server and save some music.\nIt stays available when you’re offline."
-                else "Sync your library to find FLAC, ALAC and other lossless originals.",
+                else "Sync your server library to find your music.",
                 Modifier.weight(1f),
             )
         } else {
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
+            ScrollList(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
                 items(songs, key = { it.id }) { song ->
                     val downloaded = song.id in state.downloaded
                     SwipeAction(enabled = downloaded, label = "＋  Add to queue", onSwipe = { controller.enqueue(song) }) {
@@ -257,7 +262,8 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
                                     }
                                 }
                             } else {
-                                SymbolButton(if (song.id in state.downloadIds) "…" else "↓", "Download ${song.title}",
+                                SymbolButton(if (song.id in state.downloadIds) "…" else "↓",
+                                     "Download ${song.title}",
                                     { controller.download(listOf(song)) }, enabled = !state.busy && song.id !in state.downloadIds)
                             }
                         }
@@ -292,7 +298,7 @@ private fun Queue(state: MusicState, controller: MusicController, modifier: Modi
         if (state.queue.upcoming.isEmpty()) {
             EmptyState("Room for another?", "Swipe a downloaded track right\nto add it to your queue.", Modifier.weight(1f))
         } else {
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
+            ScrollList(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
                 items(state.queue.upcoming, key = { it.key }) { entry ->
                     songs[entry.songId]?.let { song ->
                         SwipeAction(enabled = true, label = "Remove  ×", left = true,

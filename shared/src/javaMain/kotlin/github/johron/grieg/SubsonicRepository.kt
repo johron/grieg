@@ -12,6 +12,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -24,6 +25,7 @@ class SubsonicRepository(
     private val root: File,
     private val listenBrainzUrl: String = "https://api.listenbrainz.org",
     private val audioStorage: AudioStorage = FileAudioStorage(root),
+    private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) : MusicRepository {
     override val downloadLocation get() = audioStorage.location
     private val lock = Mutex()
@@ -239,7 +241,6 @@ class SubsonicRepository(
     }
 
     override suspend fun download(song: Song, progress: (Long, Long) -> Unit) {
-        require(song.isLossless) { "Only original lossless files can be downloaded." }
         val caller = currentCoroutineContext()
         withContext(Dispatchers.IO) {
             val active = requireAccount()
@@ -299,7 +300,7 @@ class SubsonicRepository(
         val active = requireAccount()
         artworkLocks[(coverArt.hashCode() and Int.MAX_VALUE) % artworkLocks.size].withLock {
             val file = File(accountDirectory(active), "artwork/${storageHash(coverArt)}.image")
-            if (file.isFile && file.length() > 0) return@withLock Artwork(file.toURI().toASCIIString())
+            if (file.isFile && file.length() > 0) return@withLock Artwork(file.toPath().toUri().toASCIIString())
             requireNotNull(file.parentFile).mkdirs()
             val partial = File(file.parentFile, "${file.name}.part")
             val connection = connection(active, "getCoverArt", mapOf("id" to coverArt, "size" to "600"))
@@ -324,7 +325,7 @@ class SubsonicRepository(
                 }
                 check(bytes > 0 && (expected < 0 || bytes == expected)) { "Incomplete artwork." }
                 atomicMove(partial, file)
-                Artwork(file.toURI().toASCIIString())
+                Artwork(file.toPath().toUri().toASCIIString())
             } finally {
                 connection.disconnect()
                 partial.delete()
@@ -488,7 +489,7 @@ class SubsonicRepository(
     }
 
     private fun submitListenBrainz(item: Scrobble, token: String) {
-        val connection = URI("$listenBrainzUrl/1/submit-listens").toURL().openConnection() as HttpURLConnection
+        val connection = openConnection(URI("$listenBrainzUrl/1/submit-listens").toURL())
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 15_000
@@ -671,7 +672,7 @@ class SubsonicRepository(
             "v" to "1.16.1", "c" to "Grieg", "f" to "json"
         ) + params
         val query = parameters.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
-        return (URI("${active.url}/rest/$method.view?$query").toURL().openConnection() as HttpURLConnection).apply {
+        return openConnection(URI("${active.url}/rest/$method.view?$query").toURL()).apply {
             connectTimeout = 15_000
             readTimeout = 20_000
             instanceFollowRedirects = false

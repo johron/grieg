@@ -1,10 +1,7 @@
 package github.johron.grieg
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -35,13 +32,13 @@ internal fun SettingsDialog(state: MusicState, controller: MusicController, onDi
         Surface(shape = MaterialTheme.shapes.large, modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth().heightIn(max = 760.dp)) {
             Column(Modifier.padding(20.dp)) {
                 Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ScrollRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     (listOf("Server", "Scrobbling", "Storage") +
                         (if (controller.desktopIntegrationsAvailable) listOf("Desktop") else emptyList()) + "Keys").forEach { title ->
                         FilterChip(tab == title, { tab = title }, label = { Text(title) })
                     }
                 }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                ScrollColumn(Modifier.weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (tab) {
                         "Server" -> {
@@ -53,6 +50,10 @@ internal fun SettingsDialog(state: MusicState, controller: MusicController, onDi
                             Text("Downloads", fontWeight = FontWeight.Medium)
                             Text(controller.downloadLocation, fontSize = 13.sp)
                             Text("Audio files are grouped by server account. App updates keep your downloads.",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (!controller.desktopIntegrationsAvailable) Text(
+                                "Wi-Fi only. Mobile data is never used for sync, downloads, covers or scrobbles. " +
+                                    "Use unmetered Wi-Fi without a VPN. Downloaded music plays offline and in the background.",
                                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (!controller.desktopIntegrationsAvailable) Text(
                                 "Open Music/grieg in your file manager. Existing private downloads are moved here when possible; " +

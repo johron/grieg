@@ -23,6 +23,7 @@ data class MusicState(
     val status: String? = null,
     val downloadIds: Set<String> = emptySet(),
     val activeDownloads: Map<String, Float?> = emptyMap(),
+    val checkingDownloads: Boolean = false,
     val artwork: Map<String, Artwork> = emptyMap(),
     val publicAlbumArt: Map<String, String> = emptyMap(),
     val pendingScrobbles: Int = 0,
@@ -51,6 +52,9 @@ class MusicController(
     private val queueLock = Mutex()
     private val pendingDownloads = ArrayDeque<Song>()
     private val downloadJobs = mutableMapOf<String, Job>()
+    private val downloadCheckLock = Mutex()
+    private var downloadEpoch = 0
+    private var downloadChecks = 0
     private var artworkJob: Job? = null
     private var closed = false
     private var previousPosition = 0L
@@ -208,9 +212,18 @@ class MusicController(
     fun reloadDownloads() {
         scope.launch {
             attempt {
-                val ids = repository.refreshDownloads()
-                update { copy(downloaded = ids) }
+                reconcileDownloads()
             }
+        }
+    }
+
+    private suspend fun reconcileDownloads() {
+        val before = state.value.downloaded
+        val account = state.value.account
+        val ids = repository.refreshDownloads()
+        if (state.value.account == account) {
+            // Downloads may finish while the storage scan runs on an IO dispatcher.
+            update { copy(downloaded = ids + (downloaded - before)) }
         }
     }
 
@@ -250,7 +263,7 @@ class MusicController(
     private fun entry(song: Song) = QueueEntry("${repository.now()}-${Random.nextLong()}", song.id)
 
     fun connect(url: String, username: String, password: String) {
-        if (closed || state.value.busy || state.value.downloadIds.isNotEmpty()) return
+        if (closed || state.value.busy || state.value.checkingDownloads || state.value.downloadIds.isNotEmpty()) return
         update { copy(busy = true, status = "Connecting…") }
         scope.launch {
             try {
@@ -272,6 +285,7 @@ class MusicController(
                     val songs = repository.refresh()
                     update { copy(songs = songs) }
                     syncPlaylists()
+                    reconcileDownloads()
                     cacheArtwork()
                     flush()
                 }
@@ -290,6 +304,7 @@ class MusicController(
                     val songs = repository.refresh()
                     update { copy(songs = songs) }
                     syncPlaylists()
+                    reconcileDownloads()
                     cacheArtwork()
                 }
                 flush()
@@ -301,14 +316,36 @@ class MusicController(
 
     fun download(songs: List<Song>) {
         if (closed || state.value.busy) return
-        val pending = songs.filter {
-            it.isLossless && it.id !in state.value.downloaded &&
-                    it.id !in state.value.downloadIds
-        }.distinctBy { it.id }
-        if (pending.isEmpty() && songs.any { !it.isLossless && it.id !in state.value.downloaded }) {
-            update { copy(notice = "Only original lossless tracks can be downloaded.") }
+        if (songs.isEmpty()) {
+            update { copy(notice = "No tracks selected.") }
             return
         }
+        val epoch = downloadEpoch
+        val account = state.value.account
+        downloadChecks++
+        update { copy(checkingDownloads = true) }
+        scope.launch {
+            try {
+                downloadCheckLock.withLock {
+                    if (epoch != downloadEpoch || account != state.value.account) return@withLock
+                    attempt {
+                        reconcileDownloads()
+                        if (epoch == downloadEpoch && account == state.value.account) queueDownloads(songs)
+                    }
+                }
+            } finally {
+                downloadChecks--
+                update { copy(checkingDownloads = downloadChecks > 0) }
+            }
+        }
+    }
+
+    private fun queueDownloads(songs: List<Song>) {
+        val pending = songs.filter {
+            it.id !in state.value.downloaded &&
+                    it.id !in state.value.downloadIds
+        }.distinctBy { it.id }
+        if (pending.isEmpty()) update { copy(notice = "Downloads checked · all selected originals are on device or queued.") }
         pendingDownloads.addAll(pending)
         update { copy(downloadIds = downloadIds + pending.map { it.id }) }
         startDownloads()
@@ -345,6 +382,7 @@ class MusicController(
     }
 
     fun cancelDownload() {
+        downloadEpoch++
         pendingDownloads.clear()
         update { copy(downloadIds = downloadJobs.keys.toSet()) }
         downloadJobs.values.toList().forEach { it.cancel() }

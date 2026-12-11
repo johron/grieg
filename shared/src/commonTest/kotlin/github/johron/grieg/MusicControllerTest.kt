@@ -10,6 +10,47 @@ import kotlin.test.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class MusicControllerTest {
     @Test
+    fun cancelDuringStorageCheckDoesNotStartDownloadsLater() = runTest {
+        val repository = FakeRepository()
+        val gate = CompletableDeferred<Unit>()
+        repository.scanAction = { gate.await() }
+        val controller = MusicController(repository, FakePlayer(), backgroundScope)
+        runCurrent()
+        var downloads = 0
+        repository.downloadAction = { downloads++ }
+        controller.download(listOf(repository.song.copy(id = "new")))
+        runCurrent()
+        assertTrue(controller.state.value.checkingDownloads)
+        controller.cancelDownload()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(0, downloads)
+        assertFalse(controller.state.value.checkingDownloads)
+        assertTrue(controller.state.value.downloadIds.isEmpty())
+    }
+
+    @Test
+    fun saveAllRepairsDeletedFilesAndDownloadsEveryOriginalFormat() = runTest {
+        val repository = FakeRepository()
+        val controller = MusicController(repository, FakePlayer(), backgroundScope)
+        runCurrent()
+        assertTrue(repository.song.id in controller.state.value.downloaded)
+        repository.files.clear() // Deleted outside Grieg; UI state is now stale.
+        var downloads = 0
+        repository.downloadAction = { downloads++ }
+        val lossy = repository.song.copy(id = "mp3", suffix = "mp3")
+        val ambiguous = repository.song.copy(id = "m4a", suffix = "m4a")
+        controller.download(listOf(repository.song, lossy, ambiguous))
+        runCurrent()
+        assertEquals(3, downloads)
+        assertEquals(setOf(repository.song.id, lossy.id, ambiguous.id), controller.state.value.downloaded)
+        controller.download(listOf(repository.song, lossy, ambiguous))
+        runCurrent()
+        assertEquals(3, downloads)
+        assertTrue(controller.state.value.notice.orEmpty().contains("Downloads checked"))
+    }
+
+    @Test
     fun downloadsAreBoundedDeduplicatedAndFailuresDoNotStopTheQueue() = runTest {
         val repository = FakeRepository()
         var active = 0
@@ -200,6 +241,12 @@ class MusicControllerTest {
         var preferences = AppSettings()
         var queueSaves = 0
         var downloadAction: suspend (Song) -> Unit = {}
+        val files = mutableSetOf(song.id)
+        var scanAction: suspend () -> Unit = {}
+        override suspend fun refreshDownloads(): Set<String> {
+            scanAction()
+            return files.toSet()
+        }
         override suspend fun restore() = LibrarySnapshot(songs = listOf(song), downloaded = setOf(song.id))
         override suspend fun connect(url: String, username: String, password: String) = restore()
         override suspend fun refresh() = listOf(song)
@@ -207,9 +254,12 @@ class MusicControllerTest {
         override suspend fun saveLocalPlaylist(playlist: Playlist) { playlists = playlists.filterNot { it.id == playlist.id } + playlist }
         override suspend fun deleteLocalPlaylist(id: String) { playlists = playlists.filterNot { it.id == id } }
         override suspend fun saveSettings(settings: AppSettings) { preferences = settings }
-        override suspend fun download(song: Song, progress: (Long, Long) -> Unit) = downloadAction(song)
-        override suspend fun deleteDownload(song: Song) = Unit
-        override fun localPath(song: Song) = if (song.id == this.song.id) "/local/file.flac" else null
+        override suspend fun download(song: Song, progress: (Long, Long) -> Unit) {
+            downloadAction(song)
+            files += song.id
+        }
+        override suspend fun deleteDownload(song: Song) { files -= song.id }
+        override fun localPath(song: Song) = if (song.id in files) "/local/file.flac" else null
         override suspend fun saveQueue(queue: PlaybackQueue) { queueSaves++ }
         override suspend fun enqueueScrobble(scrobble: Scrobble, queue: PlaybackQueue) { scrobbles += scrobble }
         override suspend fun flushScrobbles() = 0

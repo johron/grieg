@@ -32,7 +32,7 @@ class AndroidAudioStorage(private val context: Context, private val privateRoot:
 
     @Synchronized
     override fun prepare(accountKey: String, songs: List<Song>) {
-        if (Build.VERSION.SDK_INT >= 29) runCatching { scanMedia(accountKey) }
+        if (Build.VERSION.SDK_INT >= 29) scanMedia(accountKey)
         if (Build.VERSION.SDK_INT < 29 && !canWriteLegacy()) return
         // Migration is idempotent. Failed copies leave the private original intact for retry.
         songs.forEach { song ->
@@ -56,7 +56,7 @@ class AndroidAudioStorage(private val context: Context, private val privateRoot:
     /** Rebuilds the content-URI cache and clears our own abandoned pending rows. */
     private fun scanMedia(accountKey: String) {
         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        media.keys.removeAll { it.startsWith("$accountKey/") }
+        val scanned = mutableMapOf<String, Uri>()
         runCatching {
             resolver.delete(collection,
                 "${MediaStore.Audio.Media.RELATIVE_PATH} = ? AND ${MediaStore.Audio.Media.IS_PENDING} = 1",
@@ -68,12 +68,22 @@ class AndroidAudioStorage(private val context: Context, private val privateRoot:
             val id = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val name = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
             val size = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
-            val pattern = Regex("\\[([0-9a-f]{24})]\\.[a-z0-9]+$")
+            val pattern = Regex("\\[([0-9a-f]{24})](?: \\(\\d+\\))?\\.[a-z0-9]+$")
             while (cursor.moveToNext()) {
                 val hash = pattern.find(cursor.getString(name))?.groupValues?.get(1) ?: continue
-                if (cursor.getLong(size) > 0) media["$accountKey/$hash"] = ContentUris.withAppendedId(collection, cursor.getLong(id))
+                val uri = ContentUris.withAppendedId(collection, cursor.getLong(id))
+                // MediaStore can retain a row after a file-manager deletion. Verify that
+                // the underlying file still opens before counting it as downloaded.
+                val readable = try {
+                    resolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                        descriptor.length != 0L && cursor.getLong(size) > 0
+                    } == true
+                } catch (_: java.io.FileNotFoundException) { false }
+                if (readable) scanned["$accountKey/$hash"] = uri
             }
         }
+        media.keys.removeAll { it.startsWith("$accountKey/") && it !in scanned }
+        media.putAll(scanned)
     }
 
     private fun publicLocation(accountKey: String, song: Song): String? =

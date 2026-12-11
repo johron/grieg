@@ -35,12 +35,4 @@ class QueueTest {
         assertEquals(240_000L, scrobbleThresholdMs(900))
     }
 
-    @Test
-    fun m4aIsNotAssumedToBeLossless() {
-        fun song(suffix: String, type: String = "") = Song("1", "Track", "Artist", "Album", 100, suffix, type)
-        assertTrue(song("FLAC").isLossless)
-        assertFalse(song("mp3").isLossless)
-        assertFalse(song("m4a", "audio/mp4").isLossless)
-        assertTrue(song("m4a", "audio/alac").isLossless)
-    }
 }

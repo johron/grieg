@@ -3,7 +3,6 @@ package github.johron.grieg
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
@@ -93,7 +92,7 @@ internal fun CommandPalette(
                 Text("↑↓ select · Enter run · Esc close", fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
                 if (commands.isEmpty()) Text("No matching commands or downloaded tracks.", Modifier.padding(12.dp))
-                LazyColumn(state = listState, modifier = Modifier.weight(1f, fill = false)) {
+                ScrollList(state = listState, modifier = Modifier.weight(1f, fill = false)) {
                     itemsIndexed(commands) { index, command ->
                         Row(Modifier.fillMaxWidth()
                             .background(if (index == selectedIndex) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)

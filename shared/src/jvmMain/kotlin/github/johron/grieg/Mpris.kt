@@ -14,6 +14,8 @@ import org.freedesktop.dbus.interfaces.Properties
 import org.freedesktop.dbus.messages.DBusSignal
 import org.freedesktop.dbus.types.Variant
 import kotlin.math.abs
+import java.io.File
+import java.net.URI
 
 private const val MPRIS_PATH = "/org/mpris/MediaPlayer2"
 private const val ROOT_INTERFACE = "org.mpris.MediaPlayer2"
@@ -123,17 +125,20 @@ class Mpris(
         }
     }
 
-    private fun dispatch(action: () -> Unit) { scope.launch { action() } }
-    override fun Raise() = dispatch(raise)
-    override fun Quit() = dispatch(quit)
-    override fun Next() = dispatch(controller::next)
-    override fun Previous() = dispatch(controller::restart)
-    override fun Pause() = dispatch(controller::pausePlayback)
-    override fun PlayPause() = dispatch(controller::togglePlayback)
-    override fun Stop() = dispatch(controller::stopPlayback)
-    override fun Play() = dispatch(controller::resumePlayback)
-    override fun Seek(offset: Long) = dispatch { controller.seekBy(offset / 1000) }
-    override fun SetPosition(trackId: DBusPath, position: Long) = dispatch {
+    private fun dispatch(command: String, action: () -> Unit) {
+        PlaybackTrace.log("mpris $command")
+        scope.launch { action() }
+    }
+    override fun Raise() = dispatch("Raise", raise)
+    override fun Quit() = dispatch("Quit", quit)
+    override fun Next() = dispatch("Next", controller::next)
+    override fun Previous() = dispatch("Previous", controller::restart)
+    override fun Pause() = dispatch("Pause", controller::pausePlayback)
+    override fun PlayPause() = dispatch("PlayPause", controller::togglePlayback)
+    override fun Stop() = dispatch("Stop", controller::stopPlayback)
+    override fun Play() = dispatch("Play", controller::resumePlayback)
+    override fun Seek(offset: Long) = dispatch("Seek offset=$offset") { controller.seekBy(offset / 1000) }
+    override fun SetPosition(trackId: DBusPath, position: Long) = dispatch("SetPosition position=$position") {
         val state = controller.state.value
         val duration = state.player.durationMs.takeIf { it > 0 }
             ?: (state.songs.find { it.id == state.queue.current?.songId }?.duration ?: 0) * 1000L
@@ -143,7 +148,9 @@ class Mpris(
 
     @Suppress("UNCHECKED_CAST")
     override fun <A : Any?> Get(interfaceName: String, propertyName: String): A =
-        (GetAll(interfaceName)[propertyName]?.value ?: throw DBusExecutionException("Unknown property: $propertyName")) as A
+        // Preserve the explicit signature, especially Metadata's a{sv}. Unwrapping here
+        // makes dbus-java infer MapBuilder's runtime type and Properties.Get fails.
+        (GetAll(interfaceName)[propertyName] ?: throw DBusExecutionException("Unknown property: $propertyName")) as A
 
     override fun <A : Any?> Set(interfaceName: String, propertyName: String, value: A) {
         if (interfaceName != PLAYER_INTERFACE) throw DBusExecutionException("Read-only interface")
@@ -152,7 +159,7 @@ class Mpris(
             "Volume" -> {
                 val volume = (raw as? Number)?.toDouble()?.takeIf { it.isFinite() }
                     ?: throw DBusExecutionException("Volume must be a finite number.")
-                dispatch { controller.setVolume(volume.toFloat()) }
+                dispatch("Volume=$volume") { controller.setVolume(volume.toFloat()) }
             }
             "Rate" -> if ((raw as? Number)?.toDouble() != 1.0) throw DBusExecutionException("Only normal playback speed is supported.")
             else -> throw DBusExecutionException("Read-only or unknown property: $propertyName")
@@ -184,7 +191,15 @@ class Mpris(
             "xesam:artist" to Variant(listOf(song.artist), "as"),
             "xesam:album" to Variant(song.album),
             ))
-            state.artwork[song.coverArt]?.localUri?.let { put("mpris:artUrl", Variant(it)) }
+            state.artwork[song.coverArt]?.localUri?.let { uri ->
+                // DMS/Dux strips "file://" before reading the image. java.io.File.toURI()
+                // emits "file:/...", which Qt accepts but that shell treats as a filename.
+                val artUrl = runCatching {
+                    val parsed = URI(uri)
+                    if (parsed.scheme == "file") File(parsed).toPath().toUri().toASCIIString() else uri
+                }.getOrDefault(uri)
+                put("mpris:artUrl", Variant(artUrl))
+            }
         }
         return mapOf(
             "PlaybackStatus" to Variant(if (song == null) "Stopped" else if (state.player.playing) "Playing" else "Paused"),

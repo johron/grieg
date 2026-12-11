@@ -17,6 +17,13 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 fun main() {
+    // Skiko's OpenGL surface can retain its launch dimensions under XWayland
+    // compositors. This audio-only UI does not need GPU rendering; raster rendering
+    // follows AWT resize events reliably. Preserve explicit renderer overrides.
+    if (System.getProperty("os.name").startsWith("Linux") &&
+        System.getProperty("skiko.renderApi") == null && System.getenv("SKIKO_RENDER_API").isNullOrBlank()) {
+        System.setProperty("skiko.renderApi", "SOFTWARE")
+    }
     val dataHome = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
         ?: "${System.getProperty("user.home")}/.local/share"
     val previousHandler = Thread.getDefaultUncaughtExceptionHandler()

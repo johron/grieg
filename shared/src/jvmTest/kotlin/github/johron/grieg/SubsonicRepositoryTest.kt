@@ -28,6 +28,11 @@ class SubsonicRepositoryTest {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=")
     private val listens = mutableListOf<Pair<String, String>>()
     private val audio = byteArrayOf(0x66, 0x4c, 0x61, 0x43, 1, 2, 3, 4)
+    private val otherOriginals = mapOf(
+        "mp3" to "ID3-original-mp3".toByteArray(),
+        "m4a" to "ftyp-original-m4a".toByteArray(),
+        "opus" to "OggS-original-opus".toByteArray(),
+    )
     private val url get() = "http://127.0.0.1:${server.address.port}/music"
     private val brainzUrl get() = "http://127.0.0.1:${server.address.port}"
 
@@ -52,8 +57,14 @@ class SubsonicRepositoryTest {
                     respond(exchange, """{"status":"ok","searchResult3":{"song":$songs}}""")
                 }
                 "download" -> {
-                    val data = if (shortDownload) audio.copyOf(4) else audio
-                    exchange.responseHeaders.add("Content-Type", "audio/flac")
+                    val original = otherOriginals[query["id"]] ?: audio
+                    val data = if (shortDownload) original.copyOf(4) else original
+                    exchange.responseHeaders.add("Content-Type", when (query["id"]) {
+                        "mp3" -> "audio/mpeg"
+                        "m4a" -> "audio/mp4"
+                        "opus" -> "audio/ogg"
+                        else -> "audio/flac"
+                    })
                     exchange.sendResponseHeaders(200, data.size.toLong())
                     exchange.responseBody.use { it.write(data) }
                 }
@@ -115,6 +126,8 @@ class SubsonicRepositoryTest {
         val results = List(4) { async { repository.artwork(song.coverArt) } }.awaitAll()
         assertEquals(1, results.distinct().size)
         val uri = assertNotNull(results.first()?.localUri)
+        assertTrue(uri.startsWith("file:///"), "Shells must be able to strip file:// and read the remaining path.")
+        assertTrue(File(uri.removePrefix("file://")).isFile)
         assertContentEquals(image, File(URI(uri)).readBytes())
         assertTrue(File(URI(uri)).canonicalPath.startsWith(root.canonicalPath + File.separator))
         assertEquals(1, requests.count { it.first == "getCoverArt" })
@@ -141,6 +154,65 @@ class SubsonicRepositoryTest {
         assertTrue(root.walkTopDown().none { it.extension in listOf("part", "image") })
         failArtwork = false
         assertNotNull(repository.artwork("cover")?.localUri)
+    }
+
+    @Test
+    fun networkPolicyBlocksEveryRepositoryRequestWithoutAffectingOfflineRestore(): Unit = runBlocking {
+        repository.connect(url, "user", "secret")
+        val song = repository.refresh().single()
+        repository.saveSettings(AppSettings(listenBrainzEnabled = true, listenBrainzToken = "token"))
+        repository.enqueueScrobble(Scrobble("network-policy", song.id, 1000,
+            listenBrainzPending = true), PlaybackQueue())
+        val requested = mutableListOf<String>()
+        val offline = SubsonicRepository(root, brainzUrl, openConnection = {
+            requested += it.path
+            throw java.io.IOException("Wi-Fi only")
+        })
+        assertEquals(song.id, offline.restore().songs.single().id)
+        assertTrue(requested.isEmpty())
+        assertFailsWith<java.io.IOException> { offline.refresh() }
+        assertFailsWith<java.io.IOException> { offline.refreshPlaylists() }
+        assertFailsWith<java.io.IOException> { offline.download(song) { _, _ -> } }
+        assertFailsWith<java.io.IOException> { offline.artwork("cover-policy") }
+        assertFailsWith<java.io.IOException> { offline.publicAlbumArt("album-policy") }
+        assertFailsWith<java.io.IOException> { offline.flushScrobbles() }
+        assertFailsWith<java.io.IOException> { offline.connect(url, "user", "secret") }
+        assertTrue(requested.any { it.endsWith("/1/submit-listens") })
+        assertEquals(1, offline.pendingScrobbles())
+        assertNull(offline.localPath(song))
+    }
+
+    @Test
+    fun rescanAndDownloadRepairAnExternallyDeletedOriginal(): Unit = runBlocking {
+        repository.connect(url, "user", "secret")
+        val song = repository.refresh().single()
+        repository.download(song) { _, _ -> }
+        assertEquals(setOf(song.id), repository.refreshDownloads())
+        assertTrue(File(assertNotNull(repository.localPath(song))).delete())
+        assertTrue(repository.refreshDownloads().isEmpty())
+        repository.download(song) { _, _ -> }
+        assertContentEquals(audio, File(assertNotNull(repository.localPath(song))).readBytes())
+        assertEquals(2, requests.count { it.first == "download" })
+    }
+
+    @Test
+    fun mp3M4aAndOpusAreDownloadedByteForByteWithoutTranscoding(): Unit = runBlocking {
+        repository.connect(url, "user", "secret")
+        for ((extension, bytes) in otherOriginals) {
+            val song = Song(extension, extension, "Artist", "Album", 100, extension,
+                contentType = if (extension == "m4a") "audio/mp4" else "", size = bytes.size.toLong())
+            repository.download(song) { _, _ -> }
+            val file = File(assertNotNull(repository.localPath(song)))
+            assertEquals(extension, file.extension)
+            assertContentEquals(bytes, file.readBytes())
+        }
+        val downloads = requests.filter { it.first == "download" }
+        assertEquals(otherOriginals.keys, downloads.map { it.second["id"] }.toSet())
+        downloads.forEach { (_, parameters) ->
+            assertFalse(parameters.containsKey("maxBitRate"))
+            assertFalse(parameters.containsKey("format"))
+        }
+        assertFalse(requests.any { it.first == "stream" })
     }
 
     @Test

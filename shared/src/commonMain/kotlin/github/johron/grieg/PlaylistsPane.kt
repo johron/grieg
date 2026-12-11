@@ -2,7 +2,6 @@ package github.johron.grieg
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
@@ -39,7 +38,7 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
                 Text("Your server playlists appear here after syncing.\nOr create one and add tracks from the library menu.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp))
             }
-            LazyColumn(Modifier.weight(1f)) {
+            ScrollList(Modifier.weight(1f)) {
                 items(state.playlists, key = { it.id }) { playlist ->
                     Row(Modifier.fillMaxWidth().clickable { selectedId = playlist.id }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -68,11 +67,15 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
                 TextButton(onClick = { controller.playAll(songs) }, enabled = songs.isNotEmpty()) { Text("Play") }
                 TextButton(onClick = { controller.playAll(songs, shuffle = true) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
                 TextButton(onClick = { controller.enqueueAll(songs) }, enabled = songs.isNotEmpty()) { Text("Queue") }
-                TextButton(onClick = { controller.download(songs) }, enabled = !state.busy &&
-                    songs.any { it.isLossless && it.id !in state.downloaded && it.id !in state.downloadIds }) { Text("Save") }
+                TextButton(onClick = { controller.download(songs) }, enabled = !state.busy && !state.checkingDownloads &&
+                    songs.any { it.id !in state.downloadIds }) { Text("Save / check") }
             }
             Text("Play replaces the queue. Queue appends. Only downloaded tracks play.",
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val unavailable = selected.songIds.count { id -> songs.none { it.id == id } }
+            if (unavailable > 0) Text(
+                "$unavailable unavailable on server",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (selected.local) {
                 Row {
                     TextButton(onClick = { rename = true }) { Text("Rename") }
@@ -82,7 +85,7 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
                 Text("Managed on your server", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             val byId = remember(state.songs) { state.songs.associateBy { it.id } }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+            ScrollList(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
                 itemsIndexed(selected.songIds) { index, id ->
                     val song = byId[id]
                     if (song != null) {

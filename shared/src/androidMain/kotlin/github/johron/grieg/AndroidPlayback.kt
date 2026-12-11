@@ -11,6 +11,9 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DataSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import kotlinx.coroutines.*
@@ -30,7 +33,9 @@ object AndroidMusic {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         audio = AndroidLocalPlayer(app, scope)
         val root = File(app.filesDir, "music")
-        return MusicController(SubsonicRepository(root, audioStorage = AndroidAudioStorage(app, root)), audio, scope).also {
+        val wifi = WifiOnlyConnections(app)
+        return MusicController(SubsonicRepository(root, audioStorage = AndroidAudioStorage(app, root),
+            openConnection = wifi::open), audio, scope).also {
             instance = it
             audio.onNext = it::next
             audio.onPrevious = it::restart
@@ -44,7 +49,20 @@ class AndroidLocalPlayer(private val context: Context, scope: CoroutineScope) : 
     override val state = mutableState.asStateFlow()
     var onNext: () -> Unit = {}
     var onPrevious: () -> Unit = {}
-    private val engine = ExoPlayer.Builder(context).build().apply {
+    private val engine = ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context,
+            DataSource.Factory {
+                object : DataSource {
+                    override fun addTransferListener(listener: androidx.media3.datasource.TransferListener) {}
+                    override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long =
+                        throw java.io.IOException("Playback is local-only. Network media is disabled.")
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                        throw java.io.IOException("Network media is disabled.")
+                    override fun getUri(): android.net.Uri? = null
+                    override fun close() {}
+                }
+            })))
+        .build().apply {
         setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
         setHandleAudioBecomingNoisy(true)
         setWakeMode(C.WAKE_MODE_LOCAL)
@@ -90,6 +108,8 @@ class AndroidLocalPlayer(private val context: Context, scope: CoroutineScope) : 
     }
 
     override fun load(path: String, song: Song, positionMs: Long, play: Boolean) {
+        require(path.startsWith("content://") || File(path).isAbsolute) { "Playback requires a local audio file." }
+        if (play) startService()
         mutableState.value = PlayerState()
         engine.setMediaItem(
             MediaItem.Builder().setUri(if (path.startsWith("content://")) android.net.Uri.parse(path) else android.net.Uri.fromFile(File(path))).setMediaId(song.id)
@@ -99,7 +119,6 @@ class AndroidLocalPlayer(private val context: Context, scope: CoroutineScope) : 
         )
         engine.prepare()
         engine.playWhenReady = play
-        if (play) startService()
     }
     override fun play() {
         startService()
@@ -112,6 +131,7 @@ class AndroidLocalPlayer(private val context: Context, scope: CoroutineScope) : 
     override fun setArtwork(uri: String?) {
         val item = engine.currentMediaItem ?: return
         val artwork = uri?.let(android.net.Uri::parse)
+        require(artwork == null || artwork.scheme in listOf("file", "content")) { "Artwork must be cached locally." }
         if (item.mediaMetadata.artworkUri == artwork) return
         engine.replaceMediaItem(engine.currentMediaItemIndex, item.buildUpon()
             .setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(artwork).build()).build())
@@ -140,6 +160,11 @@ class GriegPlaybackService : MediaSessionService() {
         session = builder.build()
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Removing the activity from Recents must not interrupt ongoing local playback.
+        val player = session?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) stopSelf()
+    }
     override fun onDestroy() {
         session?.release()
         session = null

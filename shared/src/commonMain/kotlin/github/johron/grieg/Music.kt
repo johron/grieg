@@ -20,12 +20,7 @@ data class Song(
     val size: Long = 0,
     val coverArt: String = "",
     val albumId: String = "",
-) {
-    // An m4a extension alone cannot distinguish lossless ALAC from lossy AAC.
-    val isLossless: Boolean
-        get() = suffix.lowercase() in setOf("flac", "wav", "aiff", "aif", "alac", "ape", "wv", "dsf", "dff") ||
-            contentType.lowercase() in setOf("audio/alac", "audio/x-alac")
-}
+)
 
 data class QueueEntry(val key: String, val songId: String)
 

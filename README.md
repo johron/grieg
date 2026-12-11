@@ -5,15 +5,16 @@ A minimal, local-first music player for **Android and Linux**, built from this K
 ## What it does
 
 - Connects to Navidrome / OpenSubsonic using salted-token authentication.
-- Syncs the server catalog and downloads **original lossless files** through `download.view`. No streaming or transcoding.
+- Syncs the server catalog and downloads **original files in every format** through `download.view`, including MP3, M4A and FLAC. No streaming or transcoding.
 - Plays downloaded tracks offline, with seek, pause, restart and automatic queue advancement.
 - Swipe a downloaded track **right to enqueue**; swipe a queue entry **left to remove**. Menus and reorder arrows work on desktop and with accessibility services.
 - Restores the queue and playback position, paused, after restarting.
-- Syncs server playlists for offline browsing, playback, queueing and lossless downloads. Create and edit local playlists, or save the current queue as one.
+- Syncs server playlists for offline browsing, playback, queueing and original-quality downloads. Create and edit local playlists, or save the current queue as one.
 - Artist-aware shuffle creates a fixed shuffled queue, spacing artists where possible and playing every entry once.
 - Configurable scrobbling to Navidrome/OpenSubsonic and optionally ListenBrainz, with independent durable retries.
 - A small volume control beside the playback bar. Drag it, use the keyboard, or scroll the mouse wheel over it; the level is saved between sessions.
 - Keyboard shortcuts and a searchable command palette.
+- Visible scrollbars on overflowing song, queue, playlist and command lists, settings and login. Desktop thumbs support dragging; Android shows position indicators.
 - Native Linux **MPRIS** media controls (media keys, desktop player widgets and hardware knobs) and optional **Discord Rich Presence**.
 - Downloads album and playlist covers for offline display in the library, queue, playlists, command palette and player. MPRIS and Android media metadata use the cached covers too.
 - Uses Android Media3 with a foreground media session, notification / lock-screen controls, audio focus and headphone-disconnect handling. Linux uses libVLC.
@@ -47,6 +48,23 @@ For Nix development, `nix develop` provides the JVM, Android tooling, Compose li
 
 **Sync** refreshes metadata and server playlists, caches their artwork and retries scrobbles. It does not automatically download the entire server's audio or delete local music. **Save all** skips existing downloads. Up to **three audio downloads** run at once; additional selections join the queue, with duplicates ignored. Individual failures leave other downloads running. The footer shows active progress and the queued count; **Cancel all** cancels both. Interrupted downloads can be retried. Downloads continue while the app process is alive; they are not scheduled background jobs.
 
+The entire server catalog can be downloaded: there is no lossless-only policy or format exclusion. Format labels show each file's original extension (FLAC, MP3, M4A, etc.). Library counts distinguish all catalog tracks from downloaded originals. **Save all / Check downloads** scans storage before queueing, including files removed outside Grieg. Playlist track counts can include intentional duplicate entries; on-device library counts are unique tracks.
+
+### Linux window resizing
+
+Linux defaults to Skiko's software renderer to avoid an OpenGL/XWayland issue where the content surface stays at its launch size and leaves a black area after resizing. Explicit `skiko.renderApi` / `SKIKO_RENDER_API` overrides are respected. For an older installed release, try:
+
+```sh
+JAVA_TOOL_OPTIONS=-Dskiko.renderApi=SOFTWARE grieg
+```
+
+The Nix package currently downloads the pinned 0.1.0 release JAR; it does not compile the checkout. To run current source use `nix develop --command ./gradlew :desktopApp:run`. To rebuild a distributable JAR:
+
+```sh
+nix develop --command ./gradlew :desktopApp:packageUberJarForCurrentOS
+# Output: desktopApp/build/compose/jars/github.johron.grieg-linux-x64-1.0.0.jar
+```
+
 ## Playlists and shuffle
 
 Open **Playlists**, then select a server or local playlist:
@@ -54,7 +72,7 @@ Open **Playlists**, then select a server or local playlist:
 - **Play** replaces the current playback queue with the playlist in its saved order.
 - **Shuffle** replaces the queue with an artist-spaced permutation.
 - **Queue** appends its downloaded tracks, preserving order and intentional duplicate entries.
-- **Save** downloads its missing lossless originals. Playback never falls back to streaming; undownloaded tracks are skipped with a notice.
+- **Save** downloads all its missing originals regardless of format. Playback never falls back to streaming; undownloaded tracks are skipped with a notice.
 
 Server playlists are read-only in Grieg; edit them on your server and sync. Local playlists can be created, renamed, reordered and deleted in Grieg. Add downloaded songs from their library **···** menus. **Queue → Save playlist** captures the current track and upcoming queue. Local playlists stay in the current server account's storage and are not uploaded.
 
@@ -106,6 +124,12 @@ Playback shortcuts leave text-field editing alone. The palette and Settings shor
 
 ## Storage and formats
 
+### Android background playback and network policy
+
+Downloaded music continues playing with the screen locked, the app in the background, or its activity removed from Recents. A foreground Media3 service provides notification/lock-screen controls. Force-stopping the app or Android killing it still stops playback.
+
+**Android never uses a cellular connection.** All server requests, audio/artwork downloads and scrobble submissions use sockets and DNS bound to an unmetered Wi-Fi network. Without one they fail closed; losing Wi-Fi cannot fall back to mobile data. Metered Wi-Fi and VPN networks are excluded as well. Local playback and cached artwork need no connection; pending scrobbles stay queued. This policy has no override. ExoPlayer's network media source is disabled entirely. A Wi-Fi router's upstream connection (for example, a separate phone's hotspot) is outside the app's control.
+
 Downloaded audio is stored in a user-visible **`Music/grieg`** folder on Android, so it survives app updates and can be opened with a file manager or other music apps. Login details, library metadata, playlists, queue and the scrobble outbox remain in the app's private storage. Linux uses `$XDG_DATA_HOME/grieg` (normally `~/.local/share/grieg`), which is also where its metadata lives.
 
 On Android 10 and later, completed downloads are published through MediaStore without broad storage permission. On Android 9 and older, Grieg asks for legacy storage access and writes to the same public Music folder. Existing downloads from earlier private-app-storage builds are copied into `Music/grieg` and their private originals are removed only after the public copy's size has been verified; a failed migration keeps the original playable and retries on the next launch or rescan. **Settings → Storage** shows the download location and offers **Rescan downloads**.
@@ -116,7 +140,7 @@ Artwork lives in each account's private `artwork/` directory and is retained acr
 
 The password is not stored. The reusable salted authentication token is stored in private app storage / an owner-only configuration file on Linux. Prefer HTTPS; HTTP is supported for local servers. Server redirects are rejected, so enter the final server URL.
 
-FLAC, WAV, AIFF, ALAC, APE, WavPack and DSD files are recognized as lossless. An ambiguous `.m4a` file is included only when the server identifies it as ALAC. Decoding depends on the platform: FLAC and PCM WAV are the most portable; libVLC supports more formats than Android's native decoders. A lossy server original is never converted and presented as lossless.
+All server originals are downloaded unchanged, whether lossy or lossless. M4A does not need to be identified as ALAC. Decoding depends on the platform: libVLC supports more formats than Android's native decoders. Downloading never requests a different format or bitrate.
 
 Scrobbles are removed from the outbox only after server acknowledgement. As with other retry-based clients, a lost acknowledgement can lead to a duplicate submission. Pending scrobbles for a different account resume when that account is selected again.
 
@@ -137,3 +161,10 @@ GRIEG_NATIVE_TESTS=1 ./gradlew :shared:jvmTest --rerun-tasks
 ```
 
 These need a display and libVLC. The UI tests exercise repeated command-palette dialogs and player-bar centering. VLC ignores external visualizer/window configuration, and shutdown cancels controller work before releasing native handles. Uncaught desktop JVM exceptions are recorded in `$XDG_DATA_HOME/grieg/last-crash.log` (normally `~/.local/share/grieg/last-crash.log`).
+
+Desktop playback diagnostics are written to `$XDG_DATA_HOME/grieg/playback-<PID>.log`
+(normally `~/.local/share/grieg/`). Each process has its own bounded log, with one rotated
+`.previous` file. It records load/play/pause/seek commands, incoming MPRIS controls,
+VLC state/buffering changes and backward clock jumps, without track titles, audio paths
+or credentials. Logging uses a bounded background queue and never performs disk IO on
+the playback thread. Disable it with `-Dgrieg.playback.trace=false`.
