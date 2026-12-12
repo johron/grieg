@@ -1,6 +1,8 @@
 package github.johron.grieg
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -12,6 +14,8 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,6 +27,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -93,7 +98,7 @@ fun App(controller: MusicController) {
                     editingText -> false
                     event.isCtrlPressed && event.key == Key.Spacebar -> { controller.togglePlayback(); true }
                     event.isCtrlPressed && event.key == Key.DirectionRight -> { controller.next(); true }
-                    event.isCtrlPressed && event.key == Key.DirectionLeft -> { controller.restart(); true }
+                    event.isCtrlPressed && event.key == Key.DirectionLeft -> { controller.previous(); true }
                     event.isAltPressed && event.key == Key.DirectionRight -> { controller.seekBy(10_000); true }
                     event.isAltPressed && event.key == Key.DirectionLeft -> { controller.seekBy(-10_000); true }
                     event.isCtrlPressed && event.key == Key.DirectionUp -> { controller.setVolume(state.settings.volume + .05f); true }
@@ -240,16 +245,18 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
             ScrollList(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
                 items(songs, key = { it.id }) { song ->
                     val downloaded = song.id in state.downloaded
-                    SwipeAction(enabled = downloaded, label = "＋  Add to queue", onSwipe = { controller.enqueue(song) }) {
-                        SongRow(song, active = state.queue.current?.songId == song.id,
+                    SwipeAction(enabled = downloaded, label = "＋  Add to top of queue", onSwipe = { controller.enqueue(song) }) {
+                        SongRow(song, active = state.queue.current?.songId == song.id, controller = controller,
                             onClick = { if (downloaded) controller.play(song) else controller.download(listOf(song)) }) {
                             if (downloaded) {
                                 var menu by remember { mutableStateOf(false) }
                                 Box {
                                     SymbolButton("···", "Options for ${song.title}", { menu = true })
                                     DropdownMenu(menu, { menu = false }) {
-                                        DropdownMenuItem(text = { Text("Add to queue") },
+                                        DropdownMenuItem(text = { Text("Add to top of queue") },
                                             onClick = { controller.enqueue(song); menu = false })
+                                        DropdownMenuItem(text = { Text("Add to bottom of queue") },
+                                            onClick = { controller.enqueue(song, atBottom = true); menu = false })
                                         state.playlists.filter { it.local }.forEach { playlist ->
                                             DropdownMenuItem(text = { Text("Add to ${playlist.name}") },
                                                 onClick = {
@@ -275,49 +282,92 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
 }
 
 @Composable
-private fun Queue(state: MusicState, controller: MusicController, modifier: Modifier) {
+internal fun Queue(
+    state: MusicState,
+    controller: MusicController,
+    modifier: Modifier,
+    listState: LazyListState = rememberLazyListState(),
+) {
     val songs = remember(state.songs) { state.songs.associateBy { it.id } }
-    var save by remember { mutableStateOf(false) }
-    if (save) PlaylistNameDialog("Save queue as playlist", onDismiss = { save = false }) {
-        controller.saveQueueAsPlaylist(it)
-        save = false
+    val drag = rememberQueueDragState(listState, state.queue, controller)
+    LaunchedEffect(state.queue.current?.key) {
+        // Item zero is the history heading when history exists. Keep only the last history row
+        // above Now playing initially and on track changes; older rows remain scrollable.
+        listState.scrollToItem(if (state.queue.history.size > 1) state.queue.history.size else 0)
     }
     Column(modifier.fillMaxHeight()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Up next", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            TextButton(onClick = controller::clearQueue, enabled = state.queue.upcoming.isNotEmpty()) { Text("Clear") }
+            Text("Queue", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = controller::clearQueue, enabled = state.queue.upcoming.isNotEmpty()) { Text("Clear upcoming") }
         }
         Row {
             TextButton(onClick = controller::shuffleQueue, enabled = state.queue.upcoming.size > 1) { Text("Shuffle") }
-            TextButton(onClick = { save = true }, enabled = state.queue.current != null || state.queue.upcoming.isNotEmpty()) {
-                Text("Save playlist")
-            }
         }
-        Text("Swipe left to remove · use arrows to reorder", color = Muted, fontSize = 11.sp)
+        Text(if (isDesktopPlatform) "Drag to reorder · right-click for options"
+            else "Hold to reorder · swipe to remove · tap for options", color = Muted, fontSize = 11.sp)
         Spacer(Modifier.height(16.dp))
-        if (state.queue.upcoming.isEmpty()) {
-            EmptyState("Room for another?", "Swipe a downloaded track right\nto add it to your queue.", Modifier.weight(1f))
-        } else {
-            ScrollList(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
-                items(state.queue.upcoming, key = { it.key }) { entry ->
+        ScrollList(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(bottom = 20.dp)) {
+            if (state.queue.history.isNotEmpty()) item("history-heading") {
+                Text("Previously played", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 12.dp))
+            }
+            items(state.queue.history, key = { "history-${it.key}" }) { entry ->
+                songs[entry.songId]?.let { song ->
+                    SongRow(song, active = false, controller = controller,
+                        onClick = { controller.playFromHistory(entry.key) }) {}
+                }
+            }
+            songs[state.queue.current?.songId]?.let { song -> item("now-playing") {
+                Text("Now playing", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 12.dp))
+                SongRow(song, active = true, controller = controller, onClick = controller::togglePlayback) {}
+            } }
+            // Keep headings in actual playback order, including when Previous puts a playlist
+            // track ahead of manually queued tracks. Entries never silently change provenance.
+            state.queue.upcoming.forEachIndexed { index, entry ->
+                val firstInSection = index == 0 || state.queue.upcoming[index - 1].userAdded != entry.userAdded
+                if (firstInSection) item("section-${entry.key}") {
+                    QueueSectionHeader(
+                        if (entry.userAdded) "Added by you" else "Next from playlist / library", true,
+                    ) { controller.clearQueueSection(entry.userAdded) }
+                }
+                item("next-${entry.key}") {
                     songs[entry.songId]?.let { song ->
-                        SwipeAction(enabled = true, label = "Remove  ×", left = true,
-                            onSwipe = { controller.removeFromQueue(entry.key) }) {
-                            Column(Modifier.background(Ink).padding(vertical = 8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    TrackTile(song, 42)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                                        Text(song.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        var swipeOffset by remember { mutableFloatStateOf(0f) }
+                        // Track the pointer on a stationary surface. Translating the input
+                        // surface itself changes local coordinates and makes swipes oscillate.
+                        val settledOffset by animateFloatAsState(swipeOffset,
+                            animationSpec = if (swipeOffset != 0f) snap() else tween(160))
+                        val visualOffset = if (swipeOffset != 0f) swipeOffset else settledOffset
+                        val gestureModifier = Modifier.fillMaxWidth().zIndex(if (drag.key == entry.key) 1f else 0f)
+                            .queueDrag(entry.key, onStart = {
+                                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "next-${entry.key}" }?.let {
+                                    drag.center = it.offset + it.size / 2f
+                                    drag.key = entry.key
+                                }
+                            }, onMove = drag::moveBy, onEnd = drag::finish,
+                                onSwipe = { controller.removeFromQueue(entry.key) },
+                                onSwipeOffset = { swipeOffset = it })
+                        Box(gestureModifier.then(if (drag.key == entry.key) Modifier else Modifier.clip(RoundedCornerShape(8.dp)))) {
+                            if (visualOffset != 0f) {
+                                Box(Modifier.matchParentSize().background(Color(0xFFB3261E))) {
+                                    TextButton(onClick = { controller.removeFromQueue(entry.key) },
+                                        modifier = Modifier.align(if (visualOffset > 0f) Alignment.CenterStart else Alignment.CenterEnd)) {
+                                        Text("Remove", color = Color.White)
                                     }
                                 }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    SymbolButton("↑", "Move ${song.title} up", { controller.moveInQueue(entry.key, -1) },
-                                        enabled = entry != state.queue.upcoming.first())
-                                    SymbolButton("↓", "Move ${song.title} down", { controller.moveInQueue(entry.key, 1) },
-                                        enabled = entry != state.queue.upcoming.last())
-                                    SymbolButton("×", "Remove ${song.title} from queue", { controller.removeFromQueue(entry.key) })
-                                }
+                            }
+                            SongRow(song, active = false, controller = controller, queueEntry = entry,
+                                modifier = Modifier.graphicsLayer {
+                                    translationX = visualOffset
+                                    translationY = 0f
+                                    alpha = 1f
+                                    if (drag.key == entry.key) {
+                                        val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "next-${entry.key}" }
+                                        translationY = if (item != null) drag.center - item.offset - item.size / 2f else 0f
+                                        alpha = .85f
+                                    }
+                                }, longPressMenu = false, openMenuOnClick = !isDesktopPlatform, onClick = {}) {
+                                if (isDesktopPlatform) SymbolButton("×", "Remove ${song.title} from queue",
+                                    { controller.removeFromQueue(entry.key) })
                             }
                         }
                     }
@@ -333,24 +383,44 @@ private fun Queue(state: MusicState, controller: MusicController, modifier: Modi
 }
 
 @Composable
-internal fun SongRow(song: Song, active: Boolean, onClick: () -> Unit, action: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(Ink).clickable(onClick = onClick).padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        TrackTile(song, 46)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(song.title, color = if (active) Lime else Paper, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(4.dp))
-            Text("${song.artist} · ${song.album}", color = Muted, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+private fun QueueSectionHeader(title: String, canClear: Boolean, onClear: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (canClear) TextButton(onClick = onClear) { Text("Clear") }
+    }
+}
+
+@Composable
+internal fun SongRow(
+    song: Song,
+    active: Boolean,
+    onClick: () -> Unit,
+    controller: MusicController,
+    modifier: Modifier = Modifier,
+    queueEntry: QueueEntry? = null,
+    longPressMenu: Boolean = true,
+    openMenuOnClick: Boolean = false,
+    action: @Composable () -> Unit,
+) {
+    SongContextMenu(song, controller, modifier.fillMaxWidth(), queueEntry, longPressMenu, openMenuOnClick, onClick) {
+        Row(Modifier.fillMaxWidth().background(Ink).padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            TrackTile(song, 46)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(song.title, color = if (active) Lime else Paper, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Text("${song.artist} · ${song.album}", color = Muted, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(formatTime(song.duration * 1000L), color = Muted, fontSize = 11.sp)
+                Text(song.suffix.uppercase(), color = Lime.copy(alpha = 0.65f), fontSize = 8.sp, letterSpacing = 1.sp)
+            }
+            action()
         }
-        Spacer(Modifier.width(8.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Text(formatTime(song.duration * 1000L), color = Muted, fontSize = 11.sp)
-            Text(song.suffix.uppercase(), color = Lime.copy(alpha = 0.65f), fontSize = 8.sp, letterSpacing = 1.sp)
-        }
-        action()
     }
 }
 
@@ -360,21 +430,13 @@ internal fun NowPlaying(state: MusicState, controller: MusicController) {
     var seeking by remember(state.queue.current?.key) { mutableStateOf<Float?>(null) }
     val duration = state.player.durationMs.takeIf { it > 0 } ?: (song?.duration ?: 0) * 1000L
     val info: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (song != null) {
-                TrackTile(song, 48)
-                Spacer(Modifier.width(12.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text(song?.title ?: "No track selected", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                song?.let { Text(it.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 12.sp) }
-            }
-        }
+        if (song != null) SongContextMenu(song, controller, onClick = controller::togglePlayback) {
+            NowPlayingInfo(song)
+        } else NowPlayingInfo(null)
     }
     val controls: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            SymbolButton("↤", "Restart track", controller::restart, song != null)
+            SymbolButton("↤", "Previous track", controller::previous, song != null || state.queue.history.isNotEmpty())
             FilledIconButton(onClick = controller::togglePlayback,
                 enabled = song != null || state.queue.upcoming.isNotEmpty()) {
                 Text(if (state.player.playing) "Ⅱ" else "▶",
@@ -420,6 +482,21 @@ internal fun NowPlaying(state: MusicState, controller: MusicController) {
                     CompactVolume(state, controller, Modifier.width(100.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingInfo(song: Song?) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (song != null) {
+            TrackTile(song, 48)
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(song?.title ?: "No track selected", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            song?.let { Text(it.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 12.sp) }
         }
     }
 }
@@ -471,13 +548,16 @@ private fun SwipeAction(
     label: String,
     left: Boolean = false,
     onSwipe: () -> Unit,
+    modifier: Modifier = Modifier,
+    clipContent: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val threshold = with(LocalDensity.current) { 72.dp.toPx() }
     var drag by remember { mutableStateOf(0f) }
     val offset by animateFloatAsState(drag)
     val latestAction by rememberUpdatedState(onSwipe)
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (drag != 0f) Color(0xFF354526) else Ink)) {
+    Box(modifier.fillMaxWidth().then(if (clipContent) Modifier.clip(RoundedCornerShape(8.dp)) else Modifier)
+        .background(if (drag != 0f) Color(0xFF354526) else Ink)) {
         if (drag != 0f) {
             Text(label, color = Lime, fontSize = 12.sp,
                 modifier = Modifier.align(if (left) Alignment.CenterEnd else Alignment.CenterStart).padding(16.dp))

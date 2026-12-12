@@ -256,7 +256,8 @@ class SubsonicRepositoryTest {
         val song = repository.refresh().single()
         repository.download(song) { _, _ -> }
         val entry = QueueEntry("play-1", song.id)
-        val queue = PlaybackQueue(entry, listOf(QueueEntry("play-2", song.id)), 42_000, 90_000, true)
+        val queue = PlaybackQueue(entry, listOf(QueueEntry("play-2", song.id, userAdded = true)), 42_000, 90_000, true,
+            history = listOf(QueueEntry("play-0", song.id)))
         val scrobble = Scrobble(entry.key, song.id, 1_700_000_000_000)
         repository.enqueueScrobble(scrobble, queue)
         repository.enqueueScrobble(scrobble, queue)

@@ -18,7 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 
-private data class PaletteCommand(val title: String, val hint: String = "", val coverArt: String? = null, val run: () -> Unit)
+private data class PaletteCommand(val title: String, val hint: String = "", val coverArt: String? = null,
+    val song: Song? = null, val run: () -> Unit)
 
 @Composable
 internal fun CommandPalette(
@@ -35,7 +36,8 @@ internal fun CommandPalette(
     val commands = buildList {
         add(PaletteCommand("Play / pause", "Ctrl+Space", run = controller::togglePlayback))
         add(PaletteCommand("Next track", "Ctrl+Right", run = controller::next))
-        add(PaletteCommand("Restart track", "Ctrl+Left", run = controller::restart))
+        add(PaletteCommand("Previous track", "Ctrl+Left", run = controller::previous))
+        add(PaletteCommand("Restart track", run = controller::restart))
         add(PaletteCommand("Seek forward 10 seconds", "Alt+Right") { controller.seekBy(10_000) })
         add(PaletteCommand("Seek back 10 seconds", "Alt+Left") { controller.seekBy(-10_000) })
         add(PaletteCommand("Volume up", "Ctrl+Up") { controller.setVolume(state.settings.volume + .05f) })
@@ -55,11 +57,13 @@ internal fun CommandPalette(
                 add(PaletteCommand("Play playlist · ${playlist.name}", coverArt = art) { controller.playAll(controller.playlistSongs(playlist)) })
                 add(PaletteCommand("Shuffle playlist · ${playlist.name}", coverArt = art) { controller.playAll(controller.playlistSongs(playlist), true) })
                 add(PaletteCommand("Queue playlist · ${playlist.name}", coverArt = art) { controller.enqueueAll(controller.playlistSongs(playlist)) })
+                add(PaletteCommand("Queue playlist at bottom · ${playlist.name}", coverArt = art) { controller.enqueueAll(controller.playlistSongs(playlist), atBottom = true) })
             }
             state.songs.asSequence().filter { it.id in state.downloaded &&
                 "${it.title} ${it.artist} ${it.album}".contains(query, true) }.take(30).forEach { song ->
-                add(PaletteCommand("Play · ${song.title}", "${song.artist} · ${song.album}", song.coverArt) { controller.play(song) })
-                add(PaletteCommand("Queue · ${song.title}", "${song.artist} · ${song.album}", song.coverArt) { controller.enqueue(song) })
+                add(PaletteCommand("Play · ${song.title}", "${song.artist} · ${song.album}", song.coverArt, song) { controller.play(song) })
+                add(PaletteCommand("Queue · ${song.title}", "${song.artist} · ${song.album}", song.coverArt, song) { controller.enqueue(song) })
+                add(PaletteCommand("Queue at bottom · ${song.title}", "${song.artist} · ${song.album}", song.coverArt, song) { controller.enqueue(song, atBottom = true) })
             }
         }
     }.filter { query.isBlank() || "${it.title} ${it.hint}".contains(query, true) }
@@ -94,10 +98,11 @@ internal fun CommandPalette(
                 if (commands.isEmpty()) Text("No matching commands or downloaded tracks.", Modifier.padding(12.dp))
                 ScrollList(state = listState, modifier = Modifier.weight(1f, fill = false)) {
                     itemsIndexed(commands) { index, command ->
+                        val row: @Composable () -> Unit = {
                         Row(Modifier.fillMaxWidth()
                             .background(if (index == selectedIndex) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
                             .semantics { selected = index == selectedIndex }
-                            .clickable { runSelected(index) }.padding(12.dp),
+                            .then(if (command.song == null) Modifier.clickable { runSelected(index) } else Modifier).padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             command.coverArt?.let { ArtworkTile(it, command.title.substringAfter(" · "), 40) }
                             Column(Modifier.weight(1f)) {
@@ -106,6 +111,10 @@ internal fun CommandPalette(
                                  color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                        }
+                        if (command.song != null) SongContextMenu(command.song, controller,
+                            onClick = { runSelected(index) }, content = row)
+                        else row()
                     }
                 }
             }

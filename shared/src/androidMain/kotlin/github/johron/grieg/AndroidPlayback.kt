@@ -38,7 +38,7 @@ object AndroidMusic {
             openConnection = wifi::open), audio, scope).also {
             instance = it
             audio.onNext = it::next
-            audio.onPrevious = it::restart
+            audio.onPrevious = it::previous
         }
     }
 }
@@ -157,7 +157,12 @@ class GriegPlaybackService : MediaSessionService() {
             builder.setSessionActivity(PendingIntent.getActivity(this, 0, intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }
-        session = builder.build()
+        session = builder.build().also {
+            // Playback is driven directly by AndroidLocalPlayer, not a bound MediaController.
+            // onGetSession alone only registers the session when a controller connects.
+            // Register now so Media3 observes playback and publishes the media notification.
+            addSession(it)
+        }
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
     override fun onTaskRemoved(rootIntent: Intent?) {

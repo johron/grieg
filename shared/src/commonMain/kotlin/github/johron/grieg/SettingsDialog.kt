@@ -17,7 +17,7 @@ internal val shortcutHelp = listOf(
     "Ctrl+K" to "Command palette",
     "Ctrl+," to "Settings",
     "Ctrl+Space" to "Play / pause",
-    "Ctrl+Right / Left" to "Next track / restart",
+    "Ctrl+Right / Left" to "Next / previous track",
     "Alt+Right / Left" to "Seek forward / back 10 seconds",
     "Ctrl+Up / Down" to "Volume up / down",
     "Ctrl+Shift+S" to "Shuffle upcoming queue",

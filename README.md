@@ -6,15 +6,16 @@ A minimal, local-first music player for **Android and Linux**, built from this K
 
 - Connects to Navidrome / OpenSubsonic using salted-token authentication.
 - Syncs the server catalog and downloads **original files in every format** through `download.view`, including MP3, M4A and FLAC. No streaming or transcoding.
-- Plays downloaded tracks offline, with seek, pause, restart and automatic queue advancement.
-- Swipe a downloaded track **right to enqueue**; swipe a queue entry **left to remove**. Menus and reorder arrows work on desktop and with accessibility services.
+- Plays downloaded tracks offline, with seek, pause, previous/next and automatic queue advancement. Playback history survives restarting the app.
+- Swipe a downloaded track **right to add to the top of Up next**; track and playlist menus also offer **Add to bottom of queue**. Reorder upcoming tracks by dragging with a mouse or long-press dragging with a finger; dragging near an edge scrolls the queue. Touch swipe-to-remove works in either direction and reveals a red removal action. It requires a clearly horizontal gesture before a long press; a reorder drag can never turn into removal. Desktop queue rows have a remove button and never mouse-swipe-delete. Right-click songs in the library, playlists, queue, player or command palette for queue actions; touch long-press opens the same menu outside the draggable queue.
 - Restores the queue and playback position, paused, after restarting.
+- Spotify-style queue view shows now playing, tracks added by you, remaining playlist/library tracks and previously played tracks (tap one to replay). Manually added tracks take priority; top/bottom insertion applies within that manual queue. Each upcoming section can be cleared independently.
 - Syncs server playlists for offline browsing, playback, queueing and original-quality downloads. Create and edit local playlists, or save the current queue as one.
 - Artist-aware shuffle creates a fixed shuffled queue, spacing artists where possible and playing every entry once.
 - Configurable scrobbling to Navidrome/OpenSubsonic and optionally ListenBrainz, with independent durable retries.
 - A small volume control beside the playback bar. Drag it, use the keyboard, or scroll the mouse wheel over it; the level is saved between sessions.
 - Keyboard shortcuts and a searchable command palette.
-- Visible scrollbars on overflowing song, queue, playlist and command lists, settings and login. Desktop thumbs support dragging; Android shows position indicators.
+- Visible, draggable scrollbars on overflowing song, queue, playlist and command lists, settings and login. Drag with a mouse on desktop or a finger on Android.
 - Native Linux **MPRIS** media controls (media keys, desktop player widgets and hardware knobs) and optional **Discord Rich Presence**.
 - Downloads album and playlist covers for offline display in the library, queue, playlists, command palette and player. MPRIS and Android media metadata use the cached covers too.
 - Uses Android Media3 with a foreground media session, notification / lock-screen controls, audio focus and headphone-disconnect handling. Linux uses libVLC.
@@ -71,7 +72,7 @@ Open **Playlists**, then select a server or local playlist:
 
 - **Play** replaces the current playback queue with the playlist in its saved order.
 - **Shuffle** replaces the queue with an artist-spaced permutation.
-- **Queue** appends its downloaded tracks, preserving order and intentional duplicate entries.
+- **Queue** offers top (default) or bottom insertion for downloaded tracks, preserving playlist order and intentional duplicate entries.
 - **Save** downloads all its missing originals regardless of format. Playback never falls back to streaming; undownloaded tracks are skipped with a notice.
 
 Server playlists are read-only in Grieg; edit them on your server and sync. Local playlists can be created, renamed, reordered and deleted in Grieg. Add downloaded songs from their library **···** menus. **Queue → Save playlist** captures the current track and upcoming queue. Local playlists stay in the current server account's storage and are not uploaded.
@@ -88,7 +89,7 @@ The outbox records acknowledgements separately per destination. Disabling a dest
 
 ## Desktop integration (Linux)
 
-Grieg registers an **MPRIS** player on the session bus, so media keys, function-key media controls, desktop player widgets, lock-screen controls and media knobs work without extra tools. It exposes the standard `org.mpris.MediaPlayer2` and `org.mpris.MediaPlayer2.Player` interfaces: play/pause, next, previous/restart, stop, seek, position and volume. **Settings → Desktop** shows the connection status.
+Grieg registers an **MPRIS** player on the session bus, so media keys, function-key media controls, desktop player widgets, lock-screen controls and media knobs work without extra tools. It exposes the standard `org.mpris.MediaPlayer2` and `org.mpris.MediaPlayer2.Player` interfaces: play/pause, next, previous, stop, seek, position and volume. **Settings → Desktop** shows the connection status.
 
 **Discord Rich Presence** is optional and off by default. Create an application at `discord.com/developers/applications`, paste its numeric application ID into **Settings → Desktop**, and enable presence. Grieg talks to the running Discord desktop client over the local Unix socket (including Flatpak and Snap locations). No Discord user token, bot, gateway connection or cover upload is used.
 
@@ -114,7 +115,7 @@ Open the palette with **Ctrl+K** or the search button in the header. Search comm
 | Ctrl+K | Command palette |
 | Ctrl+, | Settings |
 | Ctrl+Space | Play / pause |
-| Ctrl+Right / Left | Next track / restart |
+| Ctrl+Right / Left | Next / previous track |
 | Alt+Right / Left | Seek forward / back 10 seconds |
 | Ctrl+Up / Down | Volume ±5% |
 | Ctrl+Shift+S | Shuffle upcoming queue |

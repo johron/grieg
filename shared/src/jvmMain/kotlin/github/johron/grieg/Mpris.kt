@@ -132,7 +132,7 @@ class Mpris(
     override fun Raise() = dispatch("Raise", raise)
     override fun Quit() = dispatch("Quit", quit)
     override fun Next() = dispatch("Next", controller::next)
-    override fun Previous() = dispatch("Previous", controller::restart)
+    override fun Previous() = dispatch("Previous", controller::previous)
     override fun Pause() = dispatch("Pause", controller::pausePlayback)
     override fun PlayPause() = dispatch("PlayPause", controller::togglePlayback)
     override fun Stop() = dispatch("Stop", controller::stopPlayback)
@@ -210,7 +210,7 @@ class Mpris(
             "CanPlay" to Variant(song != null || state.queue.upcoming.isNotEmpty()),
             "CanPause" to Variant(song != null), "CanSeek" to Variant(song != null),
             "CanGoNext" to Variant(state.queue.upcoming.isNotEmpty()),
-            "CanGoPrevious" to Variant(song != null), "CanControl" to Variant(true),
+            "CanGoPrevious" to Variant(song != null || state.queue.history.isNotEmpty()), "CanControl" to Variant(true),
         )
     }
 

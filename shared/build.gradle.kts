@@ -56,6 +56,10 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
         }
+        getByName("androidHostTest").dependencies {
+            implementation("junit:junit:4.13.2")
+            implementation("org.robolectric:robolectric:4.16.1")
+        }
         val javaMain = create("javaMain") {
             dependsOn(commonMain.get())
             dependencies {

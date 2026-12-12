@@ -217,6 +217,120 @@ class MusicControllerTest {
         assertEquals(repository.song.title, listen.title)
     }
 
+    @Test
+    fun repeatedDragTargetsDoNotMoveAnEntryPastTheRequestedPosition() = runTest {
+        val repository = FakeRepository()
+        val controller = MusicController(repository, FakePlayer(), backgroundScope)
+        runCurrent()
+        controller.enqueueAll(List(5) { repository.song })
+        runCurrent()
+        val original = controller.state.value.queue.upcoming
+        repeat(4) { controller.moveInQueueTo(original.first().key, 2) }
+        runCurrent()
+        assertEquals(listOf(original[1], original[2], original[0], original[3], original[4]),
+            controller.state.value.queue.upcoming)
+    }
+
+    @Test
+    fun queueInsertionDefaultsToTopAndBulkInsertionKeepsOrder() = runTest {
+        val repository = FakeRepository()
+        val controller = MusicController(repository, FakePlayer(), backgroundScope)
+        runCurrent()
+        controller.enqueue(repository.song)
+        runCurrent()
+        val original = controller.state.value.queue.upcoming.single()
+        controller.enqueue(repository.song)
+        runCurrent()
+        val top = controller.state.value.queue.upcoming.first()
+        assertEquals(original, controller.state.value.queue.upcoming.last())
+        controller.enqueue(repository.song, atBottom = true)
+        runCurrent()
+        val bottom = controller.state.value.queue.upcoming.last()
+        assertEquals(listOf(top, original, bottom), controller.state.value.queue.upcoming)
+        controller.enqueueAll(listOf(repository.song, repository.song))
+        runCurrent()
+        assertEquals(listOf(top, original, bottom), controller.state.value.queue.upcoming.drop(2))
+        controller.enqueueAll(listOf(repository.song), atBottom = true)
+        runCurrent()
+        assertEquals(bottom, controller.state.value.queue.upcoming[4])
+    }
+
+    @Test
+    fun userQueueIsSeparateFromPlaylistAndClearsIndependently() = runTest {
+        val repository = FakeRepository()
+        val controller = MusicController(repository, FakePlayer(), backgroundScope)
+        runCurrent()
+        controller.playAll(List(3) { repository.song })
+        runCurrent()
+        val context = controller.state.value.queue.upcoming
+        assertTrue(context.none { it.userAdded })
+        controller.enqueue(repository.song, atBottom = true)
+        controller.enqueueAll(List(2) { repository.song }, atBottom = true)
+        runCurrent()
+        val added = controller.state.value.queue.upcoming.take(3)
+        assertTrue(added.all { it.userAdded })
+        assertEquals(context, controller.state.value.queue.upcoming.drop(3))
+        controller.shuffleQueue()
+        runCurrent()
+        assertEquals(added.toSet(), controller.state.value.queue.upcoming.take(3).toSet())
+        assertEquals(context.toSet(), controller.state.value.queue.upcoming.drop(3).toSet())
+        controller.clearQueueSection(userAdded = true)
+        runCurrent()
+        assertEquals(context.toSet(), controller.state.value.queue.upcoming.toSet())
+        controller.enqueue(repository.song)
+        runCurrent()
+        controller.clearQueueSection(userAdded = false)
+        runCurrent()
+        assertEquals(1, controller.state.value.queue.upcoming.size)
+        assertTrue(controller.state.value.queue.upcoming.single().userAdded)
+    }
+
+    @Test
+    fun historySelectionReplaysWithoutDiscardingTheForwardQueue() = runTest {
+        val repository = FakeRepository()
+        val controller = MusicController(repository, FakePlayer(), backgroundScope)
+        runCurrent()
+        controller.playAll(List(3) { repository.song })
+        runCurrent()
+        val original = controller.state.value.queue
+        controller.next()
+        controller.next()
+        runCurrent()
+        controller.playFromHistory(original.current!!.key)
+        runCurrent()
+        assertEquals(original, controller.state.value.queue)
+    }
+
+    @Test
+    fun previousLoadsPriorEntryAndNextReturnsToCurrentEvenAfterQueueEnds() = runTest {
+        val repository = FakeRepository()
+        val player = FakePlayer()
+        val controller = MusicController(repository, player, backgroundScope)
+        runCurrent()
+        controller.playAll(listOf(repository.song, repository.song))
+        runCurrent()
+        val first = controller.state.value.queue.current
+        val second = controller.state.value.queue.upcoming.single()
+        controller.next()
+        runCurrent()
+        controller.previous()
+        runCurrent()
+        assertEquals(first, controller.state.value.queue.current)
+        assertEquals(listOf(second), controller.state.value.queue.upcoming)
+        assertTrue(player.state.value.playing)
+        controller.previous()
+        runCurrent()
+        assertEquals(first, controller.state.value.queue.current)
+        controller.next()
+        controller.next()
+        runCurrent()
+        assertNull(controller.state.value.queue.current)
+        controller.previous()
+        runCurrent()
+        assertEquals(second, controller.state.value.queue.current)
+        assertTrue(player.state.value.playing)
+    }
+
     private class FakePlayer : LocalPlayer {
         override val state = MutableStateFlow(PlayerState())
         var loadedPath: String? = null

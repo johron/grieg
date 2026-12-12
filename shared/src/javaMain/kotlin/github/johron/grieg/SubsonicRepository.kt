@@ -532,6 +532,7 @@ class SubsonicRepository(
         queue = queue.copy(
             current = queue.current?.takeIf { it.songId in downloaded },
             upcoming = queue.upcoming.filter { it.songId in downloaded },
+            history = queue.history.filter { it.songId in downloaded },
         )
         return LibrarySnapshot(account, songs, downloaded, queue, outbox.size, playlists, settings)
     }
@@ -572,11 +573,12 @@ class SubsonicRepository(
         val saved = data["queue"]?.jsonObject
         fun decodeEntry(value: JsonElement): QueueEntry {
             val obj = value.jsonObject
-            return QueueEntry(obj.string("key"), obj.string("songId"))
+            return QueueEntry(obj.string("key"), obj.string("songId"), obj.boolean("userAdded"))
         }
         queue = if (saved == null) PlaybackQueue() else PlaybackQueue(
             current = saved["current"]?.takeUnless { it is JsonNull }?.let(::decodeEntry),
             upcoming = saved["upcoming"]?.jsonArray.orEmpty().map(::decodeEntry),
+            history = saved["history"]?.jsonArray.orEmpty().map(::decodeEntry),
             positionMs = saved.long("positionMs"), listenedMs = saved.long("listenedMs"),
             scrobbled = saved["scrobbled"]?.jsonPrimitive?.booleanOrNull ?: false,
         )
@@ -622,11 +624,13 @@ class SubsonicRepository(
         fun encodeEntry(entry: QueueEntry) = buildJsonObject {
             put("key", entry.key)
             put("songId", entry.songId)
+            put("userAdded", entry.userAdded)
         }
         atomicWrite(libraryFile(), buildJsonObject {
             putJsonObject("queue") {
                 put("current", queue.current?.let(::encodeEntry) ?: JsonNull)
                 putJsonArray("upcoming") { queue.upcoming.forEach { add(encodeEntry(it)) } }
+                putJsonArray("history") { queue.history.forEach { add(encodeEntry(it)) } }
                 put("positionMs", queue.positionMs); put("listenedMs", queue.listenedMs)
                 put("scrobbled", queue.scrobbled)
             }

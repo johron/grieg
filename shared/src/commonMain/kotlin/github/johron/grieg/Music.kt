@@ -22,7 +22,7 @@ data class Song(
     val albumId: String = "",
 )
 
-data class QueueEntry(val key: String, val songId: String)
+data class QueueEntry(val key: String, val songId: String, val userAdded: Boolean = false)
 
 data class PlaybackQueue(
     val current: QueueEntry? = null,
@@ -30,14 +30,30 @@ data class PlaybackQueue(
     val positionMs: Long = 0,
     val listenedMs: Long = 0,
     val scrobbled: Boolean = false,
+    val history: List<QueueEntry> = emptyList(),
 ) {
-    fun advance() = PlaybackQueue(current = upcoming.firstOrNull(), upcoming = upcoming.drop(1))
+    fun advance() = PlaybackQueue(current = upcoming.firstOrNull(), upcoming = upcoming.drop(1),
+        history = history + listOfNotNull(current))
+    fun previous(): PlaybackQueue = if (history.isEmpty()) this else PlaybackQueue(
+        current = history.last(), upcoming = listOfNotNull(current) + upcoming, history = history.dropLast(1))
+    fun prepend(entry: QueueEntry) = copy(upcoming = listOf(entry) + upcoming)
     fun append(entry: QueueEntry) = copy(upcoming = upcoming + entry)
+    fun enqueue(entries: List<QueueEntry>, atBottom: Boolean = false): PlaybackQueue {
+        val index = if (atBottom) upcoming.indexOfLast { it.userAdded } + 1 else 0
+        return copy(upcoming = upcoming.take(index) + entries.map { it.copy(userAdded = true) } + upcoming.drop(index))
+    }
+    fun replayHistory(key: String): PlaybackQueue {
+        val index = history.indexOfFirst { it.key == key }
+        if (index < 0) return this
+        return PlaybackQueue(current = history[index], history = history.take(index),
+            upcoming = history.drop(index + 1) + listOfNotNull(current) + upcoming)
+    }
     fun remove(key: String) = copy(upcoming = upcoming.filterNot { it.key == key })
     fun move(key: String, delta: Int): PlaybackQueue {
         val index = upcoming.indexOfFirst { it.key == key }
         if (index < 0) return this
         val target = (index + delta).coerceIn(0, upcoming.lastIndex)
+        if ((minOf(index, target)..maxOf(index, target)).any { upcoming[it].userAdded != upcoming[index].userAdded }) return this
         val entries = upcoming.toMutableList()
         entries.add(target, entries.removeAt(index))
         return copy(upcoming = entries)

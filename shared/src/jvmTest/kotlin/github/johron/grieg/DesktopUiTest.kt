@@ -160,6 +160,236 @@ class DesktopUiTest {
     }
 
     @Test
+    fun queueStartsNearCurrentTrackAndKeepsOlderHistoryScrollable() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 600, height = 800) {
+            val root = Files.createTempDirectory("grieg-queue-scroll-ui").toFile()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(SubsonicRepository(root), SilentPlayer(), scope)
+            val songs = (1..30).map { Song("$it", "Track $it", "Artist", "Album", 180, "flac") }
+            val listState = LazyListState()
+            var state by mutableStateOf(MusicState(songs = songs, queue = PlaybackQueue(
+                current = QueueEntry("current", "9"),
+                upcoming = (10..30).map { QueueEntry("next-$it", "$it") },
+                history = (1..8).map { QueueEntry("history-$it", "$it") },
+            )))
+            try {
+                setContent { Queue(state, controller, Modifier.fillMaxSize(), listState) }
+                waitForIdle()
+                runOnIdle { assertEquals(8, listState.firstVisibleItemIndex) }
+                onNodeWithText("Track 8").assertIsDisplayed()
+                onNodeWithText("Track 7").assertDoesNotExist()
+                onNodeWithText("Track 9").assertIsDisplayed()
+                runBlocking { withContext(Dispatchers.Swing) { listState.scrollToItem(0) } }
+                waitForIdle()
+                onNodeWithText("Track 1").assertIsDisplayed()
+                // Routine state updates must not pull the user away from older history.
+                runOnIdle { state = state.copy(pendingScrobbles = 1) }
+                waitForIdle()
+                runOnIdle { assertEquals(0, listState.firstVisibleItemIndex) }
+                runOnIdle { state = state.copy(queue = state.queue.advance()) }
+                waitForIdle()
+                runOnIdle { assertEquals(9, listState.firstVisibleItemIndex) }
+                onNodeWithText("Track 10").assertIsDisplayed()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+                root.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun queueHidesEmptySections() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 600, height = 800) {
+            val song = Song("one", "Track one", "Artist", "Album", 180, "flac")
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(QueueUiRepository(LibrarySnapshot()), SilentPlayer(), scope)
+            var state by mutableStateOf(MusicState(songs = listOf(song)))
+            try {
+                setContent { Queue(state, controller, Modifier.fillMaxSize()) }
+                onNodeWithText("Previously played").assertDoesNotExist()
+                onNodeWithText("Now playing").assertDoesNotExist()
+                onNodeWithText("Added by you").assertDoesNotExist()
+                onNodeWithText("Next from playlist / library").assertDoesNotExist()
+                runOnIdle { state = state.copy(queue = PlaybackQueue(upcoming = listOf(QueueEntry("manual", song.id, true)))) }
+                onNodeWithText("Added by you").assertExists()
+                onNodeWithText("Next from playlist / library").assertDoesNotExist()
+                runOnIdle { state = state.copy(queue = PlaybackQueue(upcoming = listOf(QueueEntry("context", song.id)))) }
+                onNodeWithText("Added by you").assertDoesNotExist()
+                onNodeWithText("Next from playlist / library").assertExists()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun queueShowsHistoryManualTracksAndPlaylistTracksSeparately() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 600, height = 1000) {
+            val root = Files.createTempDirectory("grieg-queue-ui").toFile()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(SubsonicRepository(root), SilentPlayer(), scope)
+            val songs = (1..4).map { Song("$it", "Track $it", "Artist", "Album", 180, "flac") }
+            val state = MusicState(songs = songs, queue = PlaybackQueue(
+                current = QueueEntry("current", "2"),
+                upcoming = listOf(QueueEntry("manual", "3", userAdded = true), QueueEntry("playlist", "4")),
+                history = listOf(QueueEntry("history", "1")),
+            ))
+            try {
+                setContent { Queue(state, controller, Modifier.fillMaxSize()) }
+                onNodeWithText("Now playing").assertExists()
+                val historyY = onNodeWithText("Previously played").fetchSemanticsNode().boundsInRoot.top
+                val currentY = onNodeWithText("Now playing").fetchSemanticsNode().boundsInRoot.top
+                assertTrue(historyY < currentY, "Previously played should appear above the current track")
+                onNodeWithText("Added by you").assertExists()
+                onNodeWithText("Next from playlist / library").assertExists()
+                onNodeWithText("Previously played").performScrollTo().assertExists()
+                onNodeWithText("Track 1").performScrollTo().assertExists()
+                onNodeWithText("Track 2").performScrollTo().assertExists()
+                onNodeWithContentDescription("Move Track 3 down").assertDoesNotExist()
+                onNodeWithContentDescription("Remove Track 3 from queue").assertExists()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+                root.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun queueCanBeReorderedByMouseAndManipulatedWithRightClick() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 600, height = 800) {
+            val songs = (1..4).map { Song("$it", "Track $it", "Artist", "Album", 180, "flac") }
+            val repository = QueueUiRepository(LibrarySnapshot(songs = songs, downloaded = songs.map { it.id }.toSet(),
+                queue = PlaybackQueue(QueueEntry("current", "1"),
+                    listOf(QueueEntry("first", "2", true), QueueEntry("second", "3", true), QueueEntry("context", "4")))))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(repository, SilentPlayer(), scope)
+            try {
+                setContent {
+                    val state by controller.state.collectAsState()
+                    Queue(state, controller, Modifier.fillMaxSize())
+                }
+                waitUntil { controller.state.value.ready }
+                onNodeWithText("Track 2").performMouseInput {
+                    moveTo(center)
+                    press()
+                    // A fast diagonal drag must reorder, never swipe-delete.
+                    moveBy(Offset(-110f, 70f))
+                    release()
+                }
+                waitUntil { controller.state.value.queue.upcoming.first().songId == "3" }
+                assertEquals(setOf("first", "second", "context"),
+                    controller.state.value.queue.upcoming.map { it.key }.toSet())
+                onNodeWithText("Track 2").performMouseInput {
+                    moveTo(center)
+                    press()
+                    moveBy(Offset(-160f, 0f))
+                    release()
+                }
+                assertEquals(3, controller.state.value.queue.upcoming.size)
+                onNodeWithText("Track 2").performMouseInput { click(button = MouseButton.Secondary) }
+                onNodeWithText("Remove from queue").performClick()
+                waitUntil { controller.state.value.queue.upcoming.none { it.key == "first" } }
+                onNodeWithText("Track 4").performMouseInput { click(button = MouseButton.Secondary) }
+                onNodeWithText("Add to top of queue").performClick()
+                waitUntil { controller.state.value.queue.upcoming.first().songId == "4" }
+                assertTrue(controller.state.value.queue.upcoming.first().userAdded)
+                assertEquals("4", controller.state.value.queue.upcoming.last().songId)
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun queueSwipeRevealsRemovalWithoutMovingItsGestureSurface() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 600, height = 800) {
+            val songs = (1..3).map { Song("$it", "Track $it", "Artist", "Album", 180, "flac") }
+            val repository = QueueUiRepository(LibrarySnapshot(songs = songs, downloaded = songs.map { it.id }.toSet(),
+                queue = PlaybackQueue(QueueEntry("current", "1"),
+                    listOf(QueueEntry("first", "2", true), QueueEntry("second", "3", true)))))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(repository, SilentPlayer(), scope)
+            try {
+                setContent {
+                    val state by controller.state.collectAsState()
+                    Queue(state, controller, Modifier.fillMaxSize())
+                }
+                waitUntil { controller.state.value.ready }
+                for ((title, direction) in listOf("Track 2" to 1f, "Track 3" to -1f)) {
+                    val original = onNodeWithText(title).fetchSemanticsNode().positionInRoot
+                    onNodeWithText(title).performTouchInput {
+                        down(center)
+                        moveBy(Offset(100f * direction, 0f))
+                    }
+                    onNodeWithText("Remove").assertIsDisplayed()
+                    val moved = onNodeWithText(title).fetchSemanticsNode().positionInRoot
+                    assertEquals(original.x + 100f * direction, moved.x, 2f)
+                    assertEquals(original.y, moved.y, 2f)
+                    onNodeWithText(title).performTouchInput { moveBy(Offset(20f * direction, 0f)) }
+                    val further = onNodeWithText(title).fetchSemanticsNode().positionInRoot
+                    assertEquals(original.x + 120f * direction, further.x, 2f)
+                    onNodeWithText(title).performTouchInput { up() }
+                    waitUntil { controller.state.value.queue.upcoming.none { songs.first { song -> song.id == it.songId }.title == title } }
+                }
+                onNodeWithText("Remove").assertDoesNotExist()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun queueSupportsTouchLongPressDragging() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 600, height = 800) {
+            val songs = (1..3).map { Song("$it", "Track $it", "Artist", "Album", 180, "flac") }
+            val repository = QueueUiRepository(LibrarySnapshot(songs = songs, downloaded = songs.map { it.id }.toSet(),
+                queue = PlaybackQueue(QueueEntry("current", "1"),
+                    listOf(QueueEntry("first", "2", true), QueueEntry("second", "3", true)))))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(repository, SilentPlayer(), scope)
+            try {
+                setContent {
+                    val state by controller.state.collectAsState()
+                    Queue(state, controller, Modifier.fillMaxSize())
+                }
+                waitUntil { controller.state.value.ready }
+                onNodeWithText("Track 2").performTouchInput {
+                    down(center)
+                    advanceEventTime(700)
+                }
+                mainClock.advanceTimeBy(700)
+                onNodeWithText("Track 2").performTouchInput {
+                    moveBy(Offset(-110f, 70f))
+                    up()
+                }
+                waitUntil { controller.state.value.queue.upcoming.first().songId == "3" }
+                assertEquals(2, controller.state.value.queue.upcoming.size)
+                onNodeWithText("Add to top of queue").assertDoesNotExist()
+                onNodeWithText("Track 2").performTouchInput { swipeLeft() }
+                mainClock.advanceTimeBy(500)
+                waitUntil { controller.state.value.queue.upcoming.none { it.key == "first" } }
+                assertEquals(listOf("second"), controller.state.value.queue.upcoming.map { it.key })
+                onNodeWithContentDescription("Remove Track 3 from queue").performClick()
+                waitUntil { controller.state.value.queue.upcoming.isEmpty() }
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
     fun playbackIsCenteredAtDesktopWidths() {
         assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
         runDesktopComposeUiTest(width = 1600, height = 800) {
@@ -180,6 +410,24 @@ class DesktopUiTest {
                 root.deleteRecursively()
             }
         }
+    }
+
+    private class QueueUiRepository(private val snapshot: LibrarySnapshot) : MusicRepository {
+        override suspend fun restore() = snapshot
+        override suspend fun connect(url: String, username: String, password: String) = snapshot
+        override suspend fun refresh() = snapshot.songs
+        override suspend fun refreshPlaylists() = PlaylistCatalog(emptyList(), snapshot.songs)
+        override suspend fun saveLocalPlaylist(playlist: Playlist) {}
+        override suspend fun deleteLocalPlaylist(id: String) {}
+        override suspend fun saveSettings(settings: AppSettings) {}
+        override suspend fun download(song: Song, progress: (Long, Long) -> Unit) {}
+        override suspend fun deleteDownload(song: Song) {}
+        override fun localPath(song: Song) = "/local/${song.id}.flac"
+        override suspend fun saveQueue(queue: PlaybackQueue) {}
+        override suspend fun enqueueScrobble(scrobble: Scrobble, queue: PlaybackQueue) {}
+        override suspend fun flushScrobbles() = 0
+        override suspend fun pendingScrobbles() = 0
+        override fun now() = 0L
     }
 
     private class SilentPlayer : LocalPlayer {

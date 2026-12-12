@@ -66,11 +66,22 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
             Row {
                 TextButton(onClick = { controller.playAll(songs) }, enabled = songs.isNotEmpty()) { Text("Play") }
                 TextButton(onClick = { controller.playAll(songs, shuffle = true) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
-                TextButton(onClick = { controller.enqueueAll(songs) }, enabled = songs.isNotEmpty()) { Text("Queue") }
+                var queueMenu by remember { mutableStateOf(false) }
+                Box {
+                    TextButton(onClick = { queueMenu = true }, enabled = songs.isNotEmpty()) { Text("Queue") }
+                    DropdownMenu(queueMenu, { queueMenu = false }) {
+                        DropdownMenuItem(text = { Text("Add to top of queue") }, onClick = {
+                            controller.enqueueAll(songs); queueMenu = false
+                        })
+                        DropdownMenuItem(text = { Text("Add to bottom of queue") }, onClick = {
+                            controller.enqueueAll(songs, atBottom = true); queueMenu = false
+                        })
+                    }
+                }
                 TextButton(onClick = { controller.download(songs) }, enabled = !state.busy && !state.checkingDownloads &&
                     songs.any { it.id !in state.downloadIds }) { Text("Save / check") }
             }
-            Text("Play replaces the queue. Queue appends. Only downloaded tracks play.",
+            Text("Play replaces the queue. Queue adds to the top or bottom. Only downloaded tracks play.",
                  fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val unavailable = selected.songIds.count { id -> songs.none { it.id == id } }
             if (unavailable > 0) Text(
@@ -89,11 +100,21 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
                 itemsIndexed(selected.songIds) { index, id ->
                     val song = byId[id]
                     if (song != null) {
-                        SongRow(song, state.queue.current?.songId == id, {
+                        SongRow(song, state.queue.current?.songId == id, controller = controller, onClick = {
                             if (id in state.downloaded) controller.play(song) else controller.download(listOf(song))
                         }) {
-                            if (!selected.local) SymbolButton("+", "Queue ${song.title}", { controller.enqueue(song) },
-                                enabled = id in state.downloaded)
+                            var queueMenu by remember { mutableStateOf(false) }
+                            Box {
+                                SymbolButton("+", "Queue ${song.title}", { queueMenu = true }, enabled = id in state.downloaded)
+                                DropdownMenu(queueMenu, { queueMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Add to top of queue") }, onClick = {
+                                        controller.enqueue(song); queueMenu = false
+                                    })
+                                    DropdownMenuItem(text = { Text("Add to bottom of queue") }, onClick = {
+                                        controller.enqueue(song, atBottom = true); queueMenu = false
+                                    })
+                                }
+                            }
                         }
                     } else Text("Unavailable track", modifier = Modifier.padding(12.dp))
                     if (selected.local) {

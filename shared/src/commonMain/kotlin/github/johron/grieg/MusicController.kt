@@ -409,14 +409,16 @@ class MusicController(
         if (song.id !in state.value.downloaded) {
             update { copy(notice = "Download this track before playing it.") }
         } else {
-            update { copy(queue = PlaybackQueue(entry(song), state.value.queue.upcoming)) }
+            update { copy(queue = PlaybackQueue(entry(song), queue.upcoming,
+                history = queue.history + listOfNotNull(queue.current))) }
             loadCurrent()
         }
     }
 
-    fun enqueue(song: Song) = editQueue {
+    fun enqueue(song: Song, atBottom: Boolean = false) = editQueue {
         if (song.id in state.value.downloaded) {
-            update { copy(queue = queue.append(entry(song)), notice = "Added to queue · ${song.title}") }
+            update { copy(queue = queue.enqueue(listOf(entry(song)), atBottom),
+                notice = "Added to ${if (atBottom) "bottom" else "top"} of queue · ${song.title}") }
         } else {
             update { copy(notice = "Download this track before adding it to the queue.") }
         }
@@ -433,11 +435,11 @@ class MusicController(
         reportSkipped(songs.size - entries.size, entries.isEmpty())
     }
 
-    fun enqueueAll(songs: List<Song>) = editQueue {
+    fun enqueueAll(songs: List<Song>, atBottom: Boolean = false) = editQueue {
         val entries = songs.filter { it.id in state.value.downloaded }.map(::entry)
         update {
             copy(
-                queue = queue.copy(upcoming = queue.upcoming + entries),
+                queue = queue.enqueue(entries, atBottom),
                 notice = "Added ${entries.size} tracks to queue"
             )
         }
@@ -460,9 +462,10 @@ class MusicController(
             copy(
                 queue = queue.copy(
                     upcoming = humanShuffle(
-                        queue.upcoming,
+                        queue.upcoming.filter { it.userAdded },
                         { artists[it.songId].orEmpty() }, artists[queue.current?.songId]
-                    )
+                    ) + humanShuffle(queue.upcoming.filterNot { it.userAdded },
+                        { artists[it.songId].orEmpty() }, artists[queue.current?.songId])
                 ),
                 notice = "Queue shuffled · artists spaced out"
             )
@@ -559,10 +562,33 @@ class MusicController(
     }
 
     fun next() = editQueue { advance() }
+    fun previous() = editQueue {
+        if (state.value.queue.history.isEmpty()) {
+            restart()
+        } else {
+            update { copy(queue = queue.previous()) }
+            loadCurrent()
+        }
+    }
     fun restart() = seek(0)
+    fun playFromHistory(key: String) = editQueue {
+        if (state.value.queue.history.any { it.key == key }) {
+            update { copy(queue = queue.replayHistory(key)) }
+            loadCurrent()
+        }
+    }
     fun removeFromQueue(key: String) = editQueue { update { copy(queue = queue.remove(key)) } }
     fun moveInQueue(key: String, delta: Int) = editQueue { update { copy(queue = queue.move(key, delta)) } }
+    fun moveInQueueTo(key: String, index: Int) = editQueue {
+        update {
+            val current = queue.upcoming.indexOfFirst { it.key == key }
+            if (current < 0) this else copy(queue = queue.move(key, index - current))
+        }
+    }
     fun clearQueue() = editQueue { update { copy(queue = queue.copy(upcoming = emptyList())) } }
+    fun clearQueueSection(userAdded: Boolean) = editQueue {
+        update { copy(queue = queue.copy(upcoming = queue.upcoming.filterNot { it.userAdded == userAdded })) }
+    }
 
     private fun editQueue(block: suspend () -> Unit) {
         scope.launch {
