@@ -68,11 +68,16 @@ class MusicController(
         scope.launch {
             attempt {
                 applySnapshot(repository.restore())
+            }
+            update { copy(ready = true) }
+            // Cached metadata is enough to browse offline. Storage reconciliation and
+            // optional network work must not hold up the first library frame.
+            scope.launch { attempt { reconcileDownloads() } }
+            attempt {
                 currentSong()?.let { song ->
                     repository.localPath(song)?.let { player.load(it, song, state.value.queue.positionMs, false) }
                 }
             }
-            update { copy(ready = true) }
             cacheArtwork()
             flush()
         }
@@ -487,8 +492,9 @@ class MusicController(
 
     fun saveLocalPlaylist(playlist: Playlist) = editQueue {
         require(playlist.local && playlist.name.isNotBlank()) { "Enter a playlist name." }
-        repository.saveLocalPlaylist(playlist)
-        update { copy(playlists = playlists.filterNot { it.id == playlist.id } + playlist, notice = "Playlist saved") }
+        val saved = playlist.trackAdditions(state.value.playlists.find { it.id == playlist.id }, repository.now())
+        repository.saveLocalPlaylist(saved)
+        update { copy(playlists = playlists.filterNot { it.id == saved.id } + saved, notice = "Playlist saved") }
     }
 
     fun deleteLocalPlaylist(playlist: Playlist) = editQueue {

@@ -2,14 +2,20 @@ package github.johron.grieg
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
 /** No default-network sockets or DNS: a lost Wi-Fi network cannot fall back to cellular. */
-class WifiOnlyConnections(context: Context) {
-    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+class WifiOnlyConnections internal constructor(
+    private val connectivity: ConnectivityManager,
+    private val openOnNetwork: (Network, URL) -> HttpURLConnection = { network, url ->
+        network.openConnection(url) as HttpURLConnection
+    },
+) {
+    constructor(context: Context) : this(context.getSystemService(ConnectivityManager::class.java))
 
     fun open(url: URL): HttpURLConnection {
         val wifi = connectivity.allNetworks.firstOrNull { network ->
@@ -22,6 +28,6 @@ class WifiOnlyConnections(context: Context) {
         } ?: throw IOException("Wi-Fi only: connect to unmetered Wi-Fi. Mobile data is never used.")
         // Network.openConnection also resolves DNS on this network. Do not use URL.openConnection
         // or process-wide network binding, which can silently affect unrelated requests.
-        return wifi.openConnection(url) as HttpURLConnection
+        return openOnNetwork(wifi, url)
     }
 }

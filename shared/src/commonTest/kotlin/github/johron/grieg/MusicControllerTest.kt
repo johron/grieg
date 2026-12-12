@@ -10,6 +10,23 @@ import kotlin.test.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class MusicControllerTest {
     @Test
+    fun cachedLibraryIsReadyWhileDownloadVerificationIsStillRunning() = runTest {
+        val repository = FakeRepository()
+        val scan = CompletableDeferred<Unit>()
+        repository.scanAction = { scan.await() }
+        val controller = MusicController(repository, FakePlayer(), backgroundScope)
+        assertFalse(controller.state.value.ready)
+        runCurrent()
+        assertTrue(controller.state.value.ready)
+        assertEquals(listOf(repository.song), controller.state.value.songs)
+        assertEquals(setOf(repository.song.id), controller.state.value.downloaded)
+        repository.files.clear()
+        scan.complete(Unit)
+        runCurrent()
+        assertTrue(controller.state.value.downloaded.isEmpty())
+    }
+
+    @Test
     fun cancelDuringStorageCheckDoesNotStartDownloadsLater() = runTest {
         val repository = FakeRepository()
         val gate = CompletableDeferred<Unit>()

@@ -28,7 +28,16 @@ class FileAudioStorage(private val root: File) : AudioStorage {
 }
 
 fun storageHash(value: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    .digest(value.toByteArray(Charsets.UTF_8)).let { bytes ->
+        val hex = "0123456789abcdef"
+        buildString(bytes.size * 2) {
+            bytes.forEach { byte ->
+                val value = byte.toInt() and 0xff
+                append(hex[value ushr 4])
+                append(hex[value and 0xf])
+            }
+        }
+    }
 
 fun audioExtension(song: Song) = song.suffix.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "audio"
 fun audioFileName(song: Song) = "${safeAudioName(song.artist)} - ${safeAudioName(song.title)} [${storageHash(song.id).take(24)}].${audioExtension(song)}"

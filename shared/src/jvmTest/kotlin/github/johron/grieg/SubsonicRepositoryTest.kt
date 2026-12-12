@@ -52,7 +52,8 @@ class SubsonicRepositoryTest {
                 "search3" -> {
                     val songs = if (query["songOffset"] == "0") """
                         [{"id":"../../track?1","title":"First","artist":"Artist","album":"Album","duration":180,
-                          "suffix":"flac","contentType":"audio/flac","size":8,"coverArt":"../../cover?1","albumId":"album-1"}]
+                          "suffix":"flac","contentType":"audio/flac","size":8,"coverArt":"../../cover?1","albumId":"album-1",
+                          "created":"2024-01-01T00:00:00Z"}]
                     """ else "[]"
                     respond(exchange, """{"status":"ok","searchResult3":{"song":$songs}}""")
                 }
@@ -196,6 +197,39 @@ class SubsonicRepositoryTest {
     }
 
     @Test
+    fun cachedOfflineRestoreDoesNotScanStorageOrContactServer(): Unit = runBlocking {
+        repository.connect(url, "user", "secret")
+        val song = repository.refresh().single()
+        repository.download(song) { _, _ -> }
+        val path = assertNotNull(repository.localPath(song))
+        val entry = QueueEntry("cached", song.id)
+        repository.saveQueue(PlaybackQueue(entry))
+        var scans = 0
+        var finds = 0
+        val storage = object : AudioStorage {
+            override val location = "test"
+            override fun prepare(accountKey: String, songs: List<Song>) { scans++ }
+            override fun find(accountKey: String, song: Song): String? { finds++; return null }
+            override fun publish(accountKey: String, song: Song, source: File) = error("Unexpected publish")
+            override fun delete(accountKey: String, song: Song) = error("Unexpected delete")
+        }
+        val restarted = SubsonicRepository(root, audioStorage = storage,
+            openConnection = { error("Offline restore must never contact the server") })
+        val snapshot = restarted.restore()
+        assertNotNull(snapshot.account)
+        assertEquals(setOf(song.id), snapshot.downloaded)
+        assertEquals(entry, snapshot.queue.current)
+        assertEquals(path, restarted.localPath(song))
+        assertEquals(0, scans)
+        assertEquals(0, finds)
+        // The background scan replaces stale hints rather than trusting them forever.
+        assertTrue(restarted.refreshDownloads().isEmpty())
+        assertEquals(1, scans)
+        assertNull(restarted.localPath(song))
+        assertTrue(SubsonicRepository(root, audioStorage = storage).restore().downloaded.isEmpty())
+    }
+
+    @Test
     fun mp3M4aAndOpusAreDownloadedByteForByteWithoutTranscoding(): Unit = runBlocking {
         repository.connect(url, "user", "secret")
         for ((extension, bytes) in otherOriginals) {
@@ -304,12 +338,36 @@ class SubsonicRepositoryTest {
         failPlaylist = true
         assertFailsWith<java.io.IOException> { repository.refreshPlaylists() }
         val restored = SubsonicRepository(root).restore()
-        assertEquals(setOf(remote, local), restored.playlists.toSet())
+        val savedLocal = restored.playlists.single { it.local }
+        assertEquals(local, savedLocal.copy(addedAt = emptyList()))
+        assertEquals(local.songIds.size, savedLocal.addedAt.size)
+        assertTrue(savedLocal.addedAt.all { it > 0 })
+        assertEquals(setOf(remote, savedLocal), restored.playlists.toSet())
         assertEquals(2, restored.songs.size)
         assertFailsWith<IllegalArgumentException> { repository.deleteLocalPlaylist(remote.id) }
         repository.deleteLocalPlaylist(local.id)
         assertEquals(listOf(remote), SubsonicRepository(root).restore().playlists)
         assertTrue(repository.connect(url, "different", "secret").playlists.isEmpty())
+    }
+
+    @Test
+    fun additionDatesSurviveSyncAndOfflineRestart(): Unit = runBlocking {
+        repository.connect(url, "user", "secret")
+        val song = repository.refresh().single()
+        assertEquals(1_704_067_200_000L, song.addedAt)
+        assertEquals(song.addedAt, repository.refresh().single().addedAt)
+        val remote = repository.refreshPlaylists().playlists.single()
+        assertEquals(listOf(0L, 0L, 0L), remote.addedAt)
+        val local = Playlist("local-dates", "Dates", listOf(song.id, song.id), true,
+            addedAt = listOf(100, 200))
+        repository.saveLocalPlaylist(local)
+        repository.saveLocalPlaylist(local.copy(songIds = local.songIds + song.id))
+        val restored = SubsonicRepository(root).restore()
+        assertEquals(song.addedAt, restored.songs.first { it.id == song.id }.addedAt)
+        val saved = restored.playlists.single { it.local }
+        assertEquals(listOf(100L, 200L), saved.addedAt.take(2))
+        assertTrue(saved.addedAt.last() > 200)
+        assertEquals(remote.addedAt, repository.refreshPlaylists().playlists.single { !it.local }.addedAt)
     }
 
     @Test

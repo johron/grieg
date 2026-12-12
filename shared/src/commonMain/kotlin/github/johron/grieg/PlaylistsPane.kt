@@ -3,7 +3,6 @@ package github.johron.grieg
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -29,8 +28,8 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
     }
     Column(modifier.fillMaxHeight()) {
         if (selected == null) {
-            Text("Playlists", fontSize = 32.sp, fontWeight = FontWeight.Bold)
-            Row {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Playlists", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 TextButton(onClick = { create = true }) { Text("New playlist") }
                 TextButton(onClick = controller::refresh, enabled = !state.busy) { Text("Sync server") }
             }
@@ -54,16 +53,31 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
             }
         } else {
             val songs = controller.playlistSongs(selected)
-            TextButton(onClick = { selectedId = null }) { Text("‹ All playlists") }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { selectedId = null }) { Text("‹ All playlists") }
+                Spacer(Modifier.weight(1f))
+                if (selected.local) {
+                    var editMenu by remember { mutableStateOf(false) }
+                    Box {
+                        SymbolButton("···", "Playlist options", { editMenu = true })
+                        DropdownMenu(editMenu, { editMenu = false }) {
+                            DropdownMenuItem(text = { Text("Rename") }, onClick = { rename = true; editMenu = false })
+                            DropdownMenuItem(text = { Text("Delete") }, onClick = {
+                                controller.deleteLocalPlaylist(selected); selectedId = null; editMenu = false
+                            })
+                        }
+                    }
+                } else Text("Server playlist", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                ArtworkTile(playlistArt(selected, state.songs), selected.name, 80)
+                ArtworkTile(playlistArt(selected, state.songs), selected.name, 56)
                 Column(Modifier.weight(1f)) {
                     Text(selected.name, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text("${selected.songIds.size} tracks · ${songs.count { it.id in state.downloaded }} on device",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
             }
-            Row {
+            FlowRow {
                 TextButton(onClick = { controller.playAll(songs) }, enabled = songs.isNotEmpty()) { Text("Play") }
                 TextButton(onClick = { controller.playAll(songs, shuffle = true) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
                 var queueMenu by remember { mutableStateOf(false) }
@@ -81,54 +95,43 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
                 TextButton(onClick = { controller.download(songs) }, enabled = !state.busy && !state.checkingDownloads &&
                     songs.any { it.id !in state.downloadIds }) { Text("Save / check") }
             }
-            Text("Play replaces the queue. Queue adds to the top or bottom. Only downloaded tracks play.",
-                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val unavailable = selected.songIds.count { id -> songs.none { it.id == id } }
             if (unavailable > 0) Text(
                 "$unavailable unavailable on server",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (selected.local) {
-                Row {
-                    TextButton(onClick = { rename = true }) { Text("Rename") }
-                    TextButton(onClick = { controller.deleteLocalPlaylist(selected); selectedId = null }) { Text("Delete") }
-                }
-            } else {
-                Text("Managed on your server", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
             val byId = remember(state.songs) { state.songs.associateBy { it.id } }
-            ScrollList(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
-                itemsIndexed(selected.songIds) { index, id ->
-                    val song = byId[id]
-                    if (song != null) {
-                        SongRow(song, state.queue.current?.songId == id, controller = controller, onClick = {
-                            if (id in state.downloaded) controller.play(song) else controller.download(listOf(song))
-                        }) {
-                            var queueMenu by remember { mutableStateOf(false) }
-                            Box {
-                                SymbolButton("+", "Queue ${song.title}", { queueMenu = true }, enabled = id in state.downloaded)
-                                DropdownMenu(queueMenu, { queueMenu = false }) {
-                                    DropdownMenuItem(text = { Text("Add to top of queue") }, onClick = {
-                                        controller.enqueue(song); queueMenu = false
-                                    })
-                                    DropdownMenuItem(text = { Text("Add to bottom of queue") }, onClick = {
-                                        controller.enqueue(song, atBottom = true); queueMenu = false
-                                    })
-                                }
+            val available = selected.songIds.withIndex().filter { it.value in byId }
+            SongTable(available.map { byId.getValue(it.value) }, state, controller, Modifier.weight(1f),
+                addedDates = available.map { selected.addedAt.getOrElse(it.index) { 0 } }) { row, song ->
+                val index = available[row].index
+                val id = song.id
+                var queueMenu by remember { mutableStateOf(false) }
+                Box {
+                    SymbolButton("···", "Options for ${song.title}", { queueMenu = true })
+                    DropdownMenu(queueMenu, { queueMenu = false }) {
+                        DropdownMenuItem(text = { Text("Add to top of queue") }, enabled = id in state.downloaded, onClick = {
+                            controller.enqueue(song); queueMenu = false
+                        })
+                        DropdownMenuItem(text = { Text("Add to bottom of queue") }, enabled = id in state.downloaded, onClick = {
+                            controller.enqueue(song, atBottom = true); queueMenu = false
+                        })
+                        if (selected.local) {
+                            fun move(delta: Int) {
+                                val ids = selected.songIds.toMutableList()
+                                val dates = selected.songIds.indices.map { selected.addedAt.getOrElse(it) { 0 } }.toMutableList()
+                                val target = (index + delta).coerceIn(0, ids.lastIndex)
+                                ids.add(target, ids.removeAt(index))
+                                dates.add(target, dates.removeAt(index))
+                                controller.saveLocalPlaylist(selected.copy(songIds = ids, addedAt = dates))
                             }
-                        }
-                    } else Text("Unavailable track", modifier = Modifier.padding(12.dp))
-                    if (selected.local) {
-                        fun move(delta: Int) {
-                            val ids = selected.songIds.toMutableList()
-                            val target = (index + delta).coerceIn(0, ids.lastIndex)
-                            ids.add(target, ids.removeAt(index))
-                            controller.saveLocalPlaylist(selected.copy(songIds = ids))
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            SymbolButton("↑", "Move track up", { move(-1) }, enabled = index > 0)
-                            SymbolButton("↓", "Move track down", { move(1) }, enabled = index < selected.songIds.lastIndex)
-                            SymbolButton("×", "Remove track from playlist", {
-                                controller.saveLocalPlaylist(selected.copy(songIds = selected.songIds.filterIndexed { i, _ -> i != index }))
+                            DropdownMenuItem(text = { Text("Move track up") }, onClick = { move(-1); queueMenu = false }, enabled = index > 0)
+                            DropdownMenuItem(text = { Text("Move track down") }, onClick = { move(1); queueMenu = false }, enabled = index < selected.songIds.lastIndex)
+                            DropdownMenuItem(text = { Text("Remove track from playlist") }, onClick = {
+                                controller.saveLocalPlaylist(selected.copy(
+                                    songIds = selected.songIds.filterIndexed { i, _ -> i != index },
+                                    addedAt = selected.songIds.indices.filter { it != index }.map { selected.addedAt.getOrElse(it) { 0 } },
+                                ))
+                                queueMenu = false
                             })
                         }
                     }

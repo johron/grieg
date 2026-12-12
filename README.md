@@ -5,16 +5,19 @@ A minimal, local-first music player for **Android and Linux**, built from this K
 ## What it does
 
 - Connects to Navidrome / OpenSubsonic using salted-token authentication.
+- Android networking is strictly Wi-Fi-only: login, sync, downloads, artwork and scrobbling use sockets and DNS bound to unmetered, non-VPN Wi-Fi. Losing Wi-Fi never falls back to mobile data; cached music and artwork remain available offline.
 - Syncs the server catalog and downloads **original files in every format** through `download.view`, including MP3, M4A and FLAC. No streaming or transcoding.
 - Plays downloaded tracks offline, with seek, pause, previous/next and automatic queue advancement. Playback history survives restarting the app.
 - Swipe a downloaded track **right to add to the top of Up next**; track and playlist menus also offer **Add to bottom of queue**. Reorder upcoming tracks by dragging with a mouse or long-press dragging with a finger; dragging near an edge scrolls the queue. Touch swipe-to-remove works in either direction and reveals a red removal action. It requires a clearly horizontal gesture before a long press; a reorder drag can never turn into removal. Desktop queue rows have a remove button and never mouse-swipe-delete. Right-click songs in the library, playlists, queue, player or command palette for queue actions; touch long-press opens the same menu outside the draggable queue.
 - Restores the queue and playback position, paused, after restarting.
+- Returning sessions open from cached local metadata without showing login or waiting for the server. Download locations are indexed locally and checked in the background; older libraries build the index once on their first launch after upgrading.
 - Spotify-style queue view shows now playing, tracks added by you, remaining playlist/library tracks and previously played tracks (tap one to replay). Manually added tracks take priority; top/bottom insertion applies within that manual queue. Each upcoming section can be cleared independently.
 - Syncs server playlists for offline browsing, playback, queueing and original-quality downloads. Create and edit local playlists, or save the current queue as one.
 - Artist-aware shuffle creates a fixed shuffled queue, spacing artists where possible and playing every entry once.
 - Configurable scrobbling to Navidrome/OpenSubsonic and optionally ListenBrainz, with independent durable retries.
 - A small volume control beside the playback bar. Drag it, use the keyboard, or scroll the mouse wheel over it; the level is saved between sessions.
 - Keyboard shortcuts and a searchable command palette.
+- Compact library and playlist tables with ascending/descending title, artist, album, date added and duration sorting. Narrow layouts use compact track rows and a sort menu; mobile navigation sits below the mini player. Library dates use the server's creation date when available, otherwise the first local sync date for new tracks. Playlist additions are tracked per occurrence from now on; older entries without a known date show “—” and sort last.
 - Visible, draggable scrollbars on overflowing song, queue, playlist and command lists, settings and login. Drag with a mouse on desktop or a finger on Android.
 - Native Linux **MPRIS** media controls (media keys, desktop player widgets and hardware knobs) and optional **Discord Rich Presence**.
 - Downloads album and playlist covers for offline display in the library, queue, playlists, command palette and player. MPRIS and Android media metadata use the cached covers too.

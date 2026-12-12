@@ -34,6 +34,140 @@ import coil3.request.SuccessResult
 @OptIn(ExperimentalTestApi::class)
 class DesktopUiTest {
     @Test
+    fun startupDoesNotShowLoginWhileRestoringSavedSession() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 1000, height = 700) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val gate = CompletableDeferred<Unit>()
+            val repository = QueueUiRepository(LibrarySnapshot(
+                account = ServerAccount("https://music.example", "listener", "token", "salt"),
+            ), gate)
+            val controller = MusicController(repository, SilentPlayer(), scope)
+            try {
+                setContent { App(controller) }
+                onNodeWithText("Server URL").assertDoesNotExist()
+                onNodeWithText("Connect").assertDoesNotExist()
+                gate.complete(Unit)
+                waitUntil { controller.state.value.ready }
+                onNodeWithText("Your library").assertIsDisplayed()
+                onNodeWithText("Server URL").assertDoesNotExist()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun firstLaunchShowsLoginOnlyAfterLocalRestoreCompletes() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 360, height = 720) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val gate = CompletableDeferred<Unit>()
+            val controller = MusicController(QueueUiRepository(LibrarySnapshot(), gate), SilentPlayer(), scope)
+            try {
+                setContent { App(controller) }
+                onNodeWithText("Server URL").assertDoesNotExist()
+                gate.complete(Unit)
+                waitUntil { controller.state.value.ready }
+                onNodeWithText("Server URL").assertIsDisplayed()
+                onNodeWithText("Connect").assertIsDisplayed()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun mobileNavigationStaysBelowPlaybackAndSwitchesPages() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 360, height = 720) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val song = Song("a", "Mobile track", "Artist", "Album", 90, "flac")
+            val repository = QueueUiRepository(LibrarySnapshot(
+                account = ServerAccount("https://music.example", "listener", "token", "salt"),
+                songs = listOf(song), downloaded = setOf(song.id),
+                queue = PlaybackQueue(QueueEntry("current", song.id)),
+            ))
+            val controller = MusicController(repository, SilentPlayer(), scope)
+            try {
+                setContent { App(controller) }
+                waitUntil { controller.state.value.ready }
+                onNodeWithText("Your library").assertIsDisplayed()
+                val playback = onNodeWithContentDescription("Playback position").fetchSemanticsNode().boundsInRoot
+                val library = onNodeWithText("Library").fetchSemanticsNode().boundsInRoot
+                assertTrue(library.top > playback.bottom, "Mobile navigation belongs below the mini player")
+                onNodeWithText("Play all").assertIsDisplayed()
+                onNodeWithText("Queue").performClick()
+                onNodeWithText("Now playing").assertIsDisplayed()
+                onNodeWithText("Your library").assertDoesNotExist()
+                onNodeWithText("Playlists").performClick()
+                onNodeWithText("New playlist").assertIsDisplayed()
+                onNodeWithText("Library").performClick()
+                onNodeWithText("Your library").assertIsDisplayed()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun songTableHeadersToggleSortOrder() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 1000, height = 600) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(QueueUiRepository(LibrarySnapshot()), SilentPlayer(), scope)
+            val songs = listOf(
+                Song("a", "Short track", "Zulu", "Second", 90, "flac"),
+                Song("b", "Long track", "Alpha", "First", 240, "flac"),
+            )
+            try {
+                setContent { SongTable(songs, MusicState(songs = songs), controller, Modifier.fillMaxSize()) { _, _ -> } }
+                onNodeWithContentDescription("Sort by Artist, not sorted").performClick()
+                assertTrue(onNodeWithText("Long track").fetchSemanticsNode().boundsInRoot.top <
+                    onNodeWithText("Short track").fetchSemanticsNode().boundsInRoot.top)
+                onNodeWithContentDescription("Sort by Artist, ascending").performClick()
+                assertTrue(onNodeWithText("Short track").fetchSemanticsNode().boundsInRoot.top <
+                    onNodeWithText("Long track").fetchSemanticsNode().boundsInRoot.top)
+                onNodeWithContentDescription("Sort by Duration, not sorted").performClick()
+                onNodeWithContentDescription("Sort by Duration, ascending").assertExists()
+                onNodeWithContentDescription("Sort by Date added, not sorted").performClick()
+                onNodeWithContentDescription("Sort by Date added, ascending").performClick()
+                onNodeWithContentDescription("Sort by Date added, descending").assertExists()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun mobileTableOffersAllSortColumnsWithoutWideHeaders() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 360, height = 640) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(QueueUiRepository(LibrarySnapshot()), SilentPlayer(), scope)
+            val song = Song("a", "Mobile track", "Artist", "Album", 90, "flac")
+            try {
+                setContent { SongTable(listOf(song), MusicState(), controller, Modifier.fillMaxSize()) { _, _ -> } }
+                onNodeWithText("Mobile track").assertIsDisplayed()
+                onNodeWithContentDescription("Sort by Artist, not sorted").assertDoesNotExist()
+                onNodeWithText("Sort: Original order ↑").performClick()
+                onNodeWithText("Album").performClick()
+                onNodeWithText("Sort: Album ↑").assertIsDisplayed()
+                onNodeWithText("Sort: Album ↑").performClick()
+                onNodeWithText("Date added").performClick()
+                onNodeWithText("Sort: Date added ↑").assertIsDisplayed()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
     fun listScrollbarIsVisibleAndMouseDraggable() {
         assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
         runDesktopComposeUiTest(width = 600, height = 500) {
@@ -412,8 +546,14 @@ class DesktopUiTest {
         }
     }
 
-    private class QueueUiRepository(private val snapshot: LibrarySnapshot) : MusicRepository {
-        override suspend fun restore() = snapshot
+    private class QueueUiRepository(
+        private val snapshot: LibrarySnapshot,
+        private val restoreGate: CompletableDeferred<Unit>? = null,
+    ) : MusicRepository {
+        override suspend fun restore(): LibrarySnapshot {
+            restoreGate?.await()
+            return snapshot
+        }
         override suspend fun connect(url: String, username: String, password: String) = snapshot
         override suspend fun refresh() = snapshot.songs
         override suspend fun refreshPlaylists() = PlaylistCatalog(emptyList(), snapshot.songs)

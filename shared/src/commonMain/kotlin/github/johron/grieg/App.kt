@@ -72,7 +72,8 @@ fun App(controller: MusicController) {
     }
     CompositionLocalProvider(LocalArtwork provides state.artwork) {
     MaterialTheme(colorScheme = colors) {
-        if (state.account == null) {
+        // A missing account is only a logged-out session after local restore finishes.
+        if (state.ready && state.account == null) {
             val loginScroll = rememberScrollState()
             Box(Modifier.fillMaxSize().background(Ink).safeDrawingPadding().imePadding()) {
             Box(Modifier.fillMaxSize().padding(end = 12.dp).verticalScroll(loginScroll).padding(24.dp),
@@ -89,6 +90,8 @@ fun App(controller: MusicController) {
             }
             return@MaterialTheme
         }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth > 850.dp
         Scaffold(
             modifier = Modifier.onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || settings || palette) false
@@ -119,18 +122,33 @@ fun App(controller: MusicController) {
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                     }
                     NowPlaying(state, controller)
+                    if (!wide) {
+                        NavigationBar(containerColor = Panel, windowInsets = WindowInsets(0, 0, 0, 0)) {
+                            listOf("Library" to "♫", "Playlists" to "☷", "Queue" to "≡").forEach { (destination, symbol) ->
+                                NavigationBarItem(
+                                    selected = page == destination,
+                                    onClick = { page = destination },
+                                    icon = { Text(symbol, fontSize = 22.sp) },
+                                    label = { Text(destination) },
+                                )
+                            }
+                        }
+                    }
                 }
             },
         ) { insets ->
-            BoxWithConstraints(Modifier.fillMaxSize().padding(insets).padding(horizontal = 20.dp)) {
-                val wide = maxWidth > 850.dp
+            Box(Modifier.fillMaxSize().padding(insets).padding(horizontal = if (wide) 20.dp else 12.dp)) {
                 Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 24.dp),
+                    Row(Modifier.fillMaxWidth().height(60.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text("g.", fontSize = 32.sp, fontWeight = FontWeight.Black, color = Lime)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("grieg", fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = 1.sp)
+                        Spacer(Modifier.width(16.dp))
+                        if (wide) {
+                            listOf("Library", "Playlists").forEach { destination ->
+                                TextButton(onClick = { page = destination }) {
+                                    Text(destination, color = if (page == destination) Lime else Muted)
+                                }
+                            }
                         }
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { palette = true }) { Text("⌕", fontSize = 24.sp,
@@ -142,14 +160,7 @@ fun App(controller: MusicController) {
                             CircularProgressIndicator()
                         }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(page == "Library", { page = "Library" }, label = { Text("Library") })
-                            FilterChip(page == "Playlists", { page = "Playlists" }, label = { Text("Playlists") })
-                            if (!wide) FilterChip(page == "Queue", { page = "Queue" },
-                                label = { Text("Queue · ${state.queue.upcoming.size}") })
-                        }
-                        Spacer(Modifier.height(16.dp))
-                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             if (page == "Playlists") {
                                 PlaylistsPane(state, controller, Modifier.weight(1f))
                             } else if (wide || page == "Library") {
@@ -184,6 +195,7 @@ fun App(controller: MusicController) {
                 }
             }
         }
+        }
         if (settings) {
             SettingsDialog(state, controller, onDismiss = { settings = false })
         }
@@ -207,22 +219,17 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
         }
     }
     Column(modifier.fillMaxHeight()) {
-        Text("Your library", fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp)
-        Spacer(Modifier.height(6.dp))
-        Text("${state.downloaded.size} on device · ${state.songs.size} in library · Original quality", color = Muted, fontSize = 12.sp)
-        Spacer(Modifier.height(20.dp))
+        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Your library", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("${state.downloaded.size} / ${state.songs.size} tracks", color = Muted, fontSize = 12.sp)
+        }
         OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().onFocusChanged { onTextFocus(it.isFocused) }, singleLine = true,
             placeholder = { Text("Find a track, artist or album") }, shape = RoundedCornerShape(12.dp))
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(onDevice, { onDevice = true }, label = { Text("On device") })
             FilterChip(!onDevice, { onDevice = false }, label = { Text("Server") })
-            Spacer(Modifier.weight(1f))
             TextButton(onClick = controller::refresh, enabled = !state.busy) { Text("Sync") }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (onDevice) "READY WHEN YOU ARE" else "SERVER ORIGINALS",
-                fontSize = 10.sp, letterSpacing = 1.5.sp, color = Muted, modifier = Modifier.weight(1f))
             if (onDevice) {
                 TextButton(onClick = { controller.playAll(songs, shuffle = true) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
                 TextButton(onClick = { controller.playAll(songs) }, enabled = songs.isNotEmpty()) { Text("Play all") }
@@ -242,39 +249,32 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
                 Modifier.weight(1f),
             )
         } else {
-            ScrollList(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
-                items(songs, key = { it.id }) { song ->
-                    val downloaded = song.id in state.downloaded
-                    SwipeAction(enabled = downloaded, label = "＋  Add to top of queue", onSwipe = { controller.enqueue(song) }) {
-                        SongRow(song, active = state.queue.current?.songId == song.id, controller = controller,
-                            onClick = { if (downloaded) controller.play(song) else controller.download(listOf(song)) }) {
-                            if (downloaded) {
-                                var menu by remember { mutableStateOf(false) }
-                                Box {
-                                    SymbolButton("···", "Options for ${song.title}", { menu = true })
-                                    DropdownMenu(menu, { menu = false }) {
-                                        DropdownMenuItem(text = { Text("Add to top of queue") },
-                                            onClick = { controller.enqueue(song); menu = false })
-                                        DropdownMenuItem(text = { Text("Add to bottom of queue") },
-                                            onClick = { controller.enqueue(song, atBottom = true); menu = false })
-                                        state.playlists.filter { it.local }.forEach { playlist ->
-                                            DropdownMenuItem(text = { Text("Add to ${playlist.name}") },
-                                                onClick = {
-                                                    controller.saveLocalPlaylist(playlist.copy(songIds = playlist.songIds + song.id))
-                                                    menu = false
-                                                })
-                                        }
-                                        DropdownMenuItem(text = { Text("Remove download") },
-                                            onClick = { controller.removeDownload(song); menu = false })
-                                    }
-                                }
-                            } else {
-                                SymbolButton(if (song.id in state.downloadIds) "…" else "↓",
-                                     "Download ${song.title}",
-                                    { controller.download(listOf(song)) }, enabled = !state.busy && song.id !in state.downloadIds)
+            SongTable(songs, state, controller, Modifier.weight(1f)) { _, song ->
+                val downloaded = song.id in state.downloaded
+                if (downloaded) {
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        SymbolButton("···", "Options for ${song.title}", { menu = true })
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Add to top of queue") },
+                                onClick = { controller.enqueue(song); menu = false })
+                            DropdownMenuItem(text = { Text("Add to bottom of queue") },
+                                onClick = { controller.enqueue(song, atBottom = true); menu = false })
+                            state.playlists.filter { it.local }.forEach { playlist ->
+                                DropdownMenuItem(text = { Text("Add to ${playlist.name}") },
+                                    onClick = {
+                                        controller.saveLocalPlaylist(playlist.copy(songIds = playlist.songIds + song.id))
+                                        menu = false
+                                    })
                             }
+                            DropdownMenuItem(text = { Text("Remove download") },
+                                onClick = { controller.removeDownload(song); menu = false })
                         }
                     }
+                } else {
+                    SymbolButton(if (song.id in state.downloadIds) "…" else "↓",
+                        "Download ${song.title}", { controller.download(listOf(song)) },
+                        enabled = !state.busy && song.id !in state.downloadIds)
                 }
             }
         }
@@ -434,8 +434,9 @@ internal fun NowPlaying(state: MusicState, controller: MusicController) {
             NowPlayingInfo(song)
         } else NowPlayingInfo(null)
     }
-    val controls: @Composable () -> Unit = {
+    val controls: @Composable (Boolean) -> Unit = { desktop ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            if (desktop) SymbolButton("⤨", "Shuffle queue", controller::shuffleQueue, state.queue.upcoming.size > 1)
             SymbolButton("↤", "Previous track", controller::previous, song != null || state.queue.history.isNotEmpty())
             FilledIconButton(onClick = controller::togglePlayback,
                 enabled = song != null || state.queue.upcoming.isNotEmpty()) {
@@ -443,6 +444,7 @@ internal fun NowPlaying(state: MusicState, controller: MusicController) {
                     modifier = Modifier.semantics { contentDescription = if (state.player.playing) "Pause" else "Play" })
             }
             SymbolButton("↦", "Next track", controller::next, song != null || state.queue.upcoming.isNotEmpty())
+            if (desktop) Spacer(Modifier.width(48.dp))
         }
     }
     val progress: @Composable () -> Unit = {
@@ -464,22 +466,23 @@ internal fun NowPlaying(state: MusicState, controller: MusicController) {
                 Box(Modifier.weight(1f)) { info() }
                 Column(Modifier.width(centerWidth),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    controls()
+                    controls(true)
                     progress()
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    CompactVolume(state, controller, Modifier.width(132.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CompactVolume(state, controller, Modifier.width(132.dp))
+                    }
                 }
             }
         } else {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { info() }
-                    controls()
+                    controls(false)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.weight(1f)) { progress() }
-                    CompactVolume(state, controller, Modifier.width(100.dp))
                 }
             }
         }
@@ -543,7 +546,7 @@ private fun PlayerSlider(value: Float, onValueChange: (Float) -> Unit, modifier:
         })
 }
 @Composable
-private fun SwipeAction(
+internal fun SwipeAction(
     enabled: Boolean,
     label: String,
     left: Boolean = false,

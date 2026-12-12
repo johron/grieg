@@ -16,9 +16,13 @@ import coil3.compose.AsyncImage
 
 internal val LocalArtwork = compositionLocalOf<Map<String, Artwork>> { emptyMap() }
 
+// HTTP artwork must go through the repository's Wi-Fi-bound downloader, never Coil.
+internal fun localArtworkUri(uri: String?): String? =
+    uri?.takeIf { it.startsWith("file://") || it.startsWith("content://") }
+
 @Composable
 internal fun ArtworkTile(coverArt: String, label: String, size: Int = 46) {
-    val uri = LocalArtwork.current[coverArt]?.localUri
+    val uri = localArtworkUri(LocalArtwork.current[coverArt]?.localUri)
     Box(Modifier.size(size.dp).clip(RoundedCornerShape(6.dp))
         .background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         Text(label.take(1).uppercase().ifBlank { "♪" }, fontSize = (size / 3).sp,

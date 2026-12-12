@@ -20,6 +20,7 @@ data class Song(
     val size: Long = 0,
     val coverArt: String = "",
     val albumId: String = "",
+    val addedAt: Long = 0,
 )
 
 data class QueueEntry(val key: String, val songId: String, val userAdded: Boolean = false)
@@ -61,7 +62,21 @@ data class PlaybackQueue(
 }
 
 data class Playlist(val id: String, val name: String, val songIds: List<String>, val local: Boolean = false,
-    val coverArt: String = "")
+    val coverArt: String = "", val addedAt: List<Long> = emptyList())
+
+/** Keep timestamps attached to occurrences, including intentional duplicate tracks. */
+internal fun Playlist.trackAdditions(previous: Playlist?, now: Long): Playlist {
+    if (addedAt.size == songIds.size) return this
+    val dates = mutableMapOf<String, ArrayDeque<Long>>()
+    previous?.songIds?.forEachIndexed { index, id ->
+        dates.getOrPut(id) { ArrayDeque() }.addLast(previous.addedAt.getOrElse(index) { 0 })
+    }
+    return copy(addedAt = songIds.map { id ->
+        dates[id]?.removeFirstOrNull() ?: if (previous != null || local) now else 0
+    })
+}
+
+internal expect fun formatAddedDate(timestamp: Long): String
 data class PlaylistCatalog(val playlists: List<Playlist>, val songs: List<Song>)
 
 data class Artwork(val localUri: String? = null, val publicUrl: String? = null)

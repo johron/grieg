@@ -38,6 +38,11 @@ class SubsonicRepository(
     private var queue = PlaybackQueue()
     private var outbox = emptyList<Scrobble>()
     private var playlists = emptyList<Playlist>()
+    @Volatile
+    private var downloadedPaths = emptyMap<String, String>()
+    private var hasDownloadIndex = false
+    @Volatile
+    private var downloadsVerified = false
 
     @Volatile
     private var settings = AppSettings()
@@ -86,7 +91,8 @@ class SubsonicRepository(
                 )
                 readLibrary()
             }
-            snapshot()
+            // New installations scan once; returning users open from the local index.
+            snapshot(verifyDownloads = !hasDownloadIndex)
         }
     }
 
@@ -117,6 +123,9 @@ class SubsonicRepository(
                     queue = PlaybackQueue()
                     outbox = emptyList()
                     playlists = emptyList()
+                    downloadedPaths = emptyMap()
+                    hasDownloadIndex = false
+                    downloadsVerified = false
                     readLibrary()
                     atomicWrite(File(root, "account.json"), buildJsonObject {
                         put("url", candidate.url)
@@ -152,6 +161,7 @@ class SubsonicRepository(
                     duration = value.int("duration"), suffix = value.string("suffix"),
                     contentType = value.string("contentType"), size = value.long("size"),
                     coverArt = value.string("coverArt"), albumId = value.string("albumId"),
+                    addedAt = parseAddedDate(value.string("created")),
                 )
                 if (song.id.isNotBlank()) fetched[song.id] = song
             }
@@ -163,7 +173,13 @@ class SubsonicRepository(
             // Keep downloaded songs even if they have subsequently disappeared from the server.
             val referenced = playlists.flatMap { it.songIds }.toSet()
             val localOnly = songs.filter { it.id !in fetched && (localPath(it) != null || it.id in referenced) }
-            songs = (fetched.values + localOnly).sortedWith(
+            val existing = songs.associateBy { it.id }
+            val syncedAt = now()
+            val dated = fetched.values.map { song ->
+                song.copy(addedAt = song.addedAt.takeIf { it > 0 }
+                    ?: existing[song.id]?.addedAt ?: syncedAt)
+            }
+            songs = (dated + localOnly).sortedWith(
                 compareBy<Song> { it.artist.lowercase() }.thenBy { it.album.lowercase() }
                     .thenBy { it.title.lowercase() },
             )
@@ -192,9 +208,15 @@ class SubsonicRepository(
         lock.withLock {
             check(account == active) { "Server changed during playlist sync." }
             // Refresh every playlist before committing, so partial network failures keep the cache.
-            playlists = playlists.filter { it.local } + fetched
+            val previous = playlists.associateBy { it.id }
+            val syncedAt = now()
+            playlists = playlists.filter { it.local } + fetched.map {
+                it.trackAdditions(previous[it.id], syncedAt)
+            }
             val existing = songs.associateBy { it.id }
-            songs = songs + fetchedSongs.values.filter { it.id !in existing }
+            songs = songs + fetchedSongs.values.filter { it.id !in existing }.map {
+                it.copy(addedAt = it.addedAt.takeIf { date -> date > 0 } ?: syncedAt)
+            }
             writeCatalog()
             writePlaylists()
             PlaylistCatalog(playlists, songs)
@@ -204,7 +226,8 @@ class SubsonicRepository(
     override suspend fun saveLocalPlaylist(playlist: Playlist) = withContext(Dispatchers.IO) {
         lock.withLock {
             require(playlist.local && playlist.id.startsWith("local-") && playlist.name.isNotBlank()) { "Invalid local playlist." }
-            playlists = playlists.filterNot { it.id == playlist.id } + playlist
+            val saved = playlist.trackAdditions(playlists.find { it.id == playlist.id }, now())
+            playlists = playlists.filterNot { it.id == playlist.id } + saved
             writePlaylists()
         }
     }
@@ -280,6 +303,12 @@ class SubsonicRepository(
                 }
                 currentCoroutineContext().ensureActive()
                 audioStorage.publish(key, song, partial)
+                lock.withLock {
+                    audioStorage.find(key, song)?.let { path ->
+                        downloadedPaths = downloadedPaths + (song.id to path)
+                        writeLibrary()
+                    }
+                }
                 withContext(caller) { progress(bytes, bytes) }
             } finally {
                 connection.disconnect()
@@ -289,11 +318,18 @@ class SubsonicRepository(
     }
 
     override suspend fun deleteDownload(song: Song) = withContext(Dispatchers.IO) {
-        audioStorage.delete(accountKey(requireAccount()), song)
+        lock.withLock {
+            audioStorage.delete(accountKey(requireAccount()), song)
+            downloadedPaths = downloadedPaths - song.id
+            writeLibrary()
+        }
     }
 
     override fun localPath(song: Song): String? =
-        account?.let { audioStorage.find(accountKey(it), song) }
+        account?.let {
+            if (!downloadsVerified) downloadedPaths[song.id] ?: audioStorage.find(accountKey(it), song)
+            else audioStorage.find(accountKey(it), song)
+        }
 
     override suspend fun artwork(coverArt: String): Artwork? = withContext(Dispatchers.IO) {
         if (coverArt.isBlank()) return@withContext null
@@ -399,8 +435,9 @@ class SubsonicRepository(
 
     override suspend fun refreshDownloads(): Set<String> = withContext(Dispatchers.IO) {
         lock.withLock {
-            account?.let { audioStorage.prepare(accountKey(it), songs) }
-            songs.filter { localPath(it) != null }.map { it.id }.toSet()
+            scanDownloads()
+            if (account != null) writeLibrary()
+            downloadedPaths.keys.toSet()
         }
     }
 
@@ -526,9 +563,23 @@ class SubsonicRepository(
         }
     }
 
-    private fun snapshot(): LibrarySnapshot {
-        account?.let { audioStorage.prepare(accountKey(it), songs) }
-        val downloaded = songs.filter { localPath(it) != null }.map { it.id }.toSet()
+    private fun scanDownloads() {
+        val active = account ?: return
+        val key = accountKey(active)
+        audioStorage.prepare(key, songs)
+        downloadedPaths = buildMap {
+            songs.forEach { song -> audioStorage.find(key, song)?.let { put(song.id, it) } }
+        }
+        hasDownloadIndex = true
+        downloadsVerified = true
+    }
+
+    private fun snapshot(verifyDownloads: Boolean = true): LibrarySnapshot {
+        if (verifyDownloads) {
+            scanDownloads()
+            if (account != null) writeLibrary()
+        }
+        val downloaded = downloadedPaths.keys.toSet()
         queue = queue.copy(
             current = queue.current?.takeIf { it.songId in downloaded },
             upcoming = queue.upcoming.filter { it.songId in downloaded },
@@ -554,7 +605,8 @@ class SubsonicRepository(
                 Playlist(
                     value.string("id"), value.string("name"),
                     value["songIds"]?.jsonArray.orEmpty().map { id -> id.jsonPrimitive.content },
-                    value.boolean("local"), value.string("coverArt")
+                    value.boolean("local"), value.string("coverArt"),
+                    value["addedAt"]?.jsonArray.orEmpty().map { date -> date.jsonPrimitive.longOrNull ?: 0 },
                 )
             }
         val catalog = catalogFile()
@@ -564,12 +616,15 @@ class SubsonicRepository(
                 Song(
                     value.string("id"), value.string("title"), value.string("artist"), value.string("album"),
                     value.int("duration"), value.string("suffix"), value.string("contentType"), value.long("size"),
-                    value.string("coverArt"), value.string("albumId")
+                    value.string("coverArt"), value.string("albumId"), value.long("addedAt")
                 )
             }
         val file = libraryFile()
         if (!file.exists()) return
         val data = json.parseToJsonElement(file.readText()).jsonObject
+        val paths = data["downloadedPaths"]?.jsonObject
+        hasDownloadIndex = paths != null
+        downloadedPaths = paths?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
         val saved = data["queue"]?.jsonObject
         fun decodeEntry(value: JsonElement): QueueEntry {
             val obj = value.jsonObject
@@ -601,6 +656,7 @@ class SubsonicRepository(
                 add(buildJsonObject {
                     put("id", playlist.id); put("name", playlist.name); put("local", playlist.local)
                     put("coverArt", playlist.coverArt)
+                    putJsonArray("addedAt") { playlist.addedAt.forEach { add(it) } }
                     putJsonArray("songIds") { playlist.songIds.forEach { add(it) } }
                 })
             }
@@ -615,6 +671,7 @@ class SubsonicRepository(
                     put("album", song.album); put("duration", song.duration); put("suffix", song.suffix)
                     put("contentType", song.contentType); put("size", song.size)
                     put("coverArt", song.coverArt); put("albumId", song.albumId)
+                    put("addedAt", song.addedAt)
                 })
             }
         }.toString())
@@ -627,6 +684,9 @@ class SubsonicRepository(
             put("userAdded", entry.userAdded)
         }
         atomicWrite(libraryFile(), buildJsonObject {
+            if (hasDownloadIndex) putJsonObject("downloadedPaths") {
+                downloadedPaths.forEach { (id, path) -> put(id, path) }
+            }
             putJsonObject("queue") {
                 put("current", queue.current?.let(::encodeEntry) ?: JsonNull)
                 putJsonArray("upcoming") { queue.upcoming.forEach { add(encodeEntry(it)) } }
@@ -700,7 +760,8 @@ private fun JsonObject.boolean(key: String, fallback: Boolean = false) =
 private fun JsonObject.toSong() = Song(
     string("id"), string("title", "Untitled"),
     string("artist", "Unknown artist"), string("album", "Unknown album"), int("duration"),
-    string("suffix"), string("contentType"), long("size"), string("coverArt"), string("albumId")
+    string("suffix"), string("contentType"), long("size"), string("coverArt"), string("albumId"),
+    parseAddedDate(string("created"))
 )
 
 private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")

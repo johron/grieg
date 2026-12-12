@@ -68,11 +68,11 @@
 
         grieg = pkgs.stdenvNoCC.mkDerivation {
           pname = "grieg";
-          version = "0.3.1";
+          version = "1.0.0";
 
           src = pkgs.fetchurl {
-            url = "https://github.com/johron/grieg/releases/download/0.3.1/grieg-linux-x86_64.jar";
-            hash = "sha256-bN2JIgNz25w69/83QxsenbijSlQvrfxyHNriXToGntM=";
+            url = "https://github.com/johron/grieg/releases/download/1.0.0/grieg-linux-x86_64.jar";
+            hash = "sha256-xgM9xyvs2FC2bP8AWpnCFlTW7TEcbj2UC6j3MVYl26w=";
           };
 
           dontUnpack = true;
