@@ -53,13 +53,15 @@ The entire server catalog can be downloaded: there is no lossless-only policy or
 
 ### Linux window resizing
 
+The Nix launcher sets `_JAVA_AWT_WM_NONREPARENTING=1` by default so Java handles resizing under Hyprland and other non-reparenting window managers even when launched from a `.desktop` entry. Desktop launchers do not necessarily inherit variables exported by your terminal shell. An explicitly supplied value is preserved.
+
 Linux defaults to Skiko's software renderer to avoid an OpenGL/XWayland issue where the content surface stays at its launch size and leaves a black area after resizing. Explicit `skiko.renderApi` / `SKIKO_RENDER_API` overrides are respected. For an older installed release, try:
 
 ```sh
 JAVA_TOOL_OPTIONS=-Dskiko.renderApi=SOFTWARE grieg
 ```
 
-The Nix package currently downloads the pinned 0.1.0 release JAR; it does not compile the checkout. To run current source use `nix develop --command ./gradlew :desktopApp:run`. To rebuild a distributable JAR:
+The Nix package currently downloads the pinned 0.3.0 release JAR; it does not compile the checkout. To run current source use `nix develop --command ./gradlew :desktopApp:run`. To rebuild a distributable JAR:
 
 ```sh
 nix develop --command ./gradlew :desktopApp:packageUberJarForCurrentOS

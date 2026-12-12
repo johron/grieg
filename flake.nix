@@ -68,11 +68,11 @@
 
         grieg = pkgs.stdenvNoCC.mkDerivation {
           pname = "grieg";
-          version = "0.3.0";
+          version = "0.3.1";
 
           src = pkgs.fetchurl {
-            url = "https://github.com/johron/grieg/releases/download/0.3.0/grieg-linux-x86_64.jar";
-            hash = "sha256-bN2JIgNz25w69/83QxsenbijSlQvrfxyHNriXToGntM=";
+            url = "https://github.com/johron/grieg/releases/download/0.3.1/grieg-linux-x86_64.jar";
+            hash = "sha256-6cdd89220373db9c3af7ff37431b1e9db8a34a542fadfc721cdae25d3a069ed3";
           };
 
           dontUnpack = true;
@@ -89,7 +89,10 @@
 
             cp $src $out/share/grieg/grieg.jar
 
+            # Desktop launchers do not inherit shell-only environment variables.
+            # AWT needs this for resize events under non-reparenting WMs (e.g. Hyprland).
             makeWrapper ${jdk}/bin/java $out/bin/grieg \
+              --set-default _JAVA_AWT_WM_NONREPARENTING 1 \
               --add-flags "-Djna.library.path=${pkgs.lib.makeLibraryPath [ pkgs.vlc ]}" \
               --add-flags "-jar $out/share/grieg/grieg.jar" \
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
