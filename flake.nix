@@ -68,11 +68,11 @@
 
         grieg = pkgs.stdenvNoCC.mkDerivation {
           pname = "grieg";
-          version = "1.0.0";
+          version = "1.1.0";
 
           src = pkgs.fetchurl {
-            url = "https://github.com/johron/grieg/releases/download/1.0.0/grieg-linux-x86_64.jar";
-            hash = "sha256-xgM9xyvs2FC2bP8AWpnCFlTW7TEcbj2UC6j3MVYl26w=";
+            url = "https://github.com/johron/grieg/releases/download/1.1.0/grieg-linux-x86_64.jar";
+            hash = "sha256-6pa1wNbgYo0GV1HEFxYjavZvY5tF5YHef4b40QFyTlA=";
           };
 
           dontUnpack = true;
@@ -99,13 +99,15 @@
               --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.vlc ]}"
 
             mkdir -p $out/share/applications
+            install -Dm644 ${./assets/grieg-desktop.svg} $out/share/icons/hicolor/scalable/apps/grieg.svg
 
-            cat > $out/share/applications/grieg.desktop <<EOF
+            cat > $out/share/applications/github.johron.grieg.desktop <<EOF
             [Desktop Entry]
             Name=Grieg
             Comment=A modern Subsonic music player
             Exec=$out/bin/grieg
             Icon=grieg
+            StartupWMClass=github.johron.grieg
             Terminal=false
             Type=Application
             Categories=AudioVideo;Audio;Player;

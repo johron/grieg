@@ -101,41 +101,34 @@ internal fun PlaylistsPane(state: MusicState, controller: MusicController, modif
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val byId = remember(state.songs) { state.songs.associateBy { it.id } }
             val available = selected.songIds.withIndex().filter { it.value in byId }
-            SongTable(available.map { byId.getValue(it.value) }, state, controller, Modifier.weight(1f),
-                addedDates = available.map { selected.addedAt.getOrElse(it.index) { 0 } }) { row, song ->
+            @Composable
+            fun PlaylistItems(row: Int, dismiss: () -> Unit) {
                 val index = available[row].index
-                val id = song.id
-                var queueMenu by remember { mutableStateOf(false) }
-                Box {
-                    SymbolButton("···", "Options for ${song.title}", { queueMenu = true })
-                    DropdownMenu(queueMenu, { queueMenu = false }) {
-                        DropdownMenuItem(text = { Text("Add to top of queue") }, enabled = id in state.downloaded, onClick = {
-                            controller.enqueue(song); queueMenu = false
-                        })
-                        DropdownMenuItem(text = { Text("Add to bottom of queue") }, enabled = id in state.downloaded, onClick = {
-                            controller.enqueue(song, atBottom = true); queueMenu = false
-                        })
-                        if (selected.local) {
-                            fun move(delta: Int) {
-                                val ids = selected.songIds.toMutableList()
-                                val dates = selected.songIds.indices.map { selected.addedAt.getOrElse(it) { 0 } }.toMutableList()
-                                val target = (index + delta).coerceIn(0, ids.lastIndex)
-                                ids.add(target, ids.removeAt(index))
-                                dates.add(target, dates.removeAt(index))
-                                controller.saveLocalPlaylist(selected.copy(songIds = ids, addedAt = dates))
-                            }
-                            DropdownMenuItem(text = { Text("Move track up") }, onClick = { move(-1); queueMenu = false }, enabled = index > 0)
-                            DropdownMenuItem(text = { Text("Move track down") }, onClick = { move(1); queueMenu = false }, enabled = index < selected.songIds.lastIndex)
-                            DropdownMenuItem(text = { Text("Remove track from playlist") }, onClick = {
-                                controller.saveLocalPlaylist(selected.copy(
-                                    songIds = selected.songIds.filterIndexed { i, _ -> i != index },
-                                    addedAt = selected.songIds.indices.filter { it != index }.map { selected.addedAt.getOrElse(it) { 0 } },
-                                ))
-                                queueMenu = false
-                            })
-                        }
+                if (selected.local) {
+                    fun move(delta: Int) {
+                        val ids = selected.songIds.toMutableList()
+                        val dates = selected.songIds.indices.map { selected.addedAt.getOrElse(it) { 0 } }.toMutableList()
+                        val target = (index + delta).coerceIn(0, ids.lastIndex)
+                        ids.add(target, ids.removeAt(index))
+                        dates.add(target, dates.removeAt(index))
+                        controller.saveLocalPlaylist(selected.copy(songIds = ids, addedAt = dates))
                     }
+                    DropdownMenuItem(text = { Text("Move track up") }, onClick = { move(-1); dismiss() }, enabled = index > 0)
+                    DropdownMenuItem(text = { Text("Move track down") }, onClick = { move(1); dismiss() }, enabled = index < selected.songIds.lastIndex)
+                    DropdownMenuItem(text = { Text("Remove track from playlist") }, onClick = {
+                        controller.saveLocalPlaylist(selected.copy(
+                            songIds = selected.songIds.filterIndexed { i, _ -> i != index },
+                            addedAt = selected.songIds.indices.filter { it != index }.map { selected.addedAt.getOrElse(it) { 0 } },
+                        ))
+                        dismiss()
+                    })
                 }
+            }
+            SongTable(available.map { byId.getValue(it.value) }, state, controller, Modifier.weight(1f),
+                addedDates = available.map { selected.songAddedDate(it.index, byId.getValue(it.value)) },
+                resetKey = selected.id,
+                menuItems = { row, _, dismiss -> PlaylistItems(row, dismiss) }) { row, song ->
+                SongOptionsButton(song, controller, extraItems = { dismiss -> PlaylistItems(row, dismiss) })
             }
         }
     }

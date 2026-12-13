@@ -77,9 +77,6 @@ internal suspend fun uploadDiscordArtwork(
             "application/json"
         )
 
-        println("[Artwork] JPEG size: ${bytes.size} bytes")
-        println("[Artwork] Uploading cover to Sonora")
-
         connection.outputStream.use { output ->
             output.write(
                 (
@@ -101,13 +98,7 @@ internal suspend fun uploadDiscordArtwork(
         val status = connection.responseCode
 
         if (status !in 200..299) {
-            val error = connection.errorStream
-                ?.bufferedReader()
-                ?.use { it.readText() }
-
-            println("[Artwork] Upload failed: HTTP $status")
-            println("[Artwork] Response: ${error?.take(200)}")
-
+            connection.errorStream?.close()
             return@withContext null
         }
 
@@ -119,7 +110,6 @@ internal suspend fun uploadDiscordArtwork(
             .jsonObject
 
         if (result["success"]?.jsonPrimitive?.booleanOrNull != true) {
-            println("[Artwork] Sonora rejected upload")
             return@withContext null
         }
 
@@ -138,12 +128,6 @@ internal suspend fun uploadDiscordArtwork(
                             uri.userInfo == null
                 }.getOrDefault(false)
             }
-
-        if (url != null) {
-            println("[Artwork] Upload successful: $url")
-        } else {
-            println("[Artwork] Invalid upload response")
-        }
 
         url
 

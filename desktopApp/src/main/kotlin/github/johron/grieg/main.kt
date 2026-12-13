@@ -4,6 +4,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
@@ -17,6 +18,9 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 fun main() {
+    if (System.getProperty("org.slf4j.simpleLogger.defaultLogLevel") == null) {
+        System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "warn")
+    }
     // Skiko's OpenGL surface can retain its launch dimensions under XWayland
     // compositors. This audio-only UI does not need GPU rendering; raster rendering
     // follows AWT resize events reliably. Preserve explicit renderer overrides.
@@ -65,8 +69,13 @@ fun main() {
         Window(
             onCloseRequest = shutdown,
             title = "Grieg",
+            icon = painterResource("grieg.png"),
             state = rememberWindowState(width = 1120.dp, height = 800.dp),
         ) {
+            DisposableEffect(window) {
+                configureLinuxWindowIdentity(window)
+                onDispose {}
+            }
             val mpris = remember {
                 Mpris(
                     controller, scope,

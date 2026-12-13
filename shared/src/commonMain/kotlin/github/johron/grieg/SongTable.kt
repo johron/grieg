@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -14,10 +15,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-internal enum class SongSort(val label: String) {
-    Order("#"), Title("Title"), Artist("Artist"), Album("Album"), DateAdded("Date added"), Duration("Duration"),
-}
 
 internal fun sortedSongs(songs: List<Song>, sort: SongSort, descending: Boolean,
     addedDates: List<Long> = songs.map { it.addedAt }): List<IndexedValue<Song>> {
@@ -49,14 +46,21 @@ internal fun SongTable(
     controller: MusicController,
     modifier: Modifier = Modifier,
     addedDates: List<Long> = songs.map { it.addedAt },
+    resetKey: Any? = null,
+    menuItems: @Composable (Int, Song, () -> Unit) -> Unit = { _, _, _ -> },
     action: @Composable (Int, Song) -> Unit,
 ) {
-    var sort by remember { mutableStateOf(SongSort.Order) }
-    var descending by remember { mutableStateOf(false) }
+    val sort = state.settings.songSort
+    val descending = state.settings.songSortDescending
     val entries = remember(songs, sort, descending, addedDates) { sortedSongs(songs, sort, descending, addedDates) }
+    // Do not restore an old offset or retain an anchor from the previous ordering.
+    val listState = remember { LazyListState() }
+    LaunchedEffect(entries, resetKey, sort, descending) { listState.scrollToItem(0) }
     fun select(column: SongSort) {
-        descending = if (sort == column) !descending else false
-        sort = column
+        controller.saveSettings(state.settings.copy(
+            songSort = column,
+            songSortDescending = if (sort == column) !descending else column == SongSort.DateAdded,
+        ))
     }
     BoxWithConstraints(modifier) {
         val expanded = maxWidth >= 680.dp
@@ -100,8 +104,8 @@ internal fun SongTable(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .5f))
-            ScrollList(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
-                itemsIndexed(entries, key = { _, entry -> "${entry.index}-${entry.value.id}" }) { _, entry ->
+            ScrollList(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(bottom = 16.dp)) {
+                itemsIndexed(entries, key = { _, entry -> "${entry.index}-${entry.value.id}" }) { displayIndex, entry ->
                     val song = entry.value
                     val downloaded = song.id in state.downloaded
                     val active = state.queue.current?.songId == song.id
@@ -109,11 +113,11 @@ internal fun SongTable(
                         onSwipe = { controller.enqueue(song) }) {
                         SongContextMenu(song, controller, onClick = {
                             if (downloaded) controller.play(song) else controller.download(listOf(song))
-                        }) {
+                        }, extraItems = { dismiss -> menuItems(entry.index, song, dismiss) }) {
                             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
                                 .padding(vertical = 7.dp, horizontal = 0.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                if (expanded) Text("${entry.index + 1}", Modifier.width(36.dp), color = muted, fontSize = 12.sp)
+                                if (expanded) Text("${displayIndex + 1}", Modifier.width(36.dp), color = muted, fontSize = 12.sp)
                                 Row(Modifier.weight(1.5f), verticalAlignment = Alignment.CenterVertically) {
                                     TrackTile(song, 40)
                                     Spacer(Modifier.width(10.dp))

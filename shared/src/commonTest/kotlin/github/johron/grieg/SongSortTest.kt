@@ -40,6 +40,25 @@ class SongSortTest {
     }
 
     @Test
+    fun defaultSortShowsNewestSongsFirst() {
+        val settings = AppSettings()
+        val dated = listOf(songs[0].copy(addedAt = 100), songs[1], songs[2].copy(addedAt = 300))
+        assertEquals(listOf("c", "a", "b"),
+            sortedSongs(dated, settings.songSort, settings.songSortDescending).map { it.value.id })
+    }
+
+    @Test
+    fun playlistDatesFallBackToLibraryDatesButPreferOccurrenceDates() {
+        val song = songs[0].copy(addedAt = 100)
+        val playlist = Playlist("server:test", "Test", listOf("a", "a", "a"),
+            addedAt = listOf(0, 300))
+        val dates = playlist.songIds.indices.map { playlist.songAddedDate(it, song) }
+        assertEquals(listOf(100L, 300L, 100L), dates)
+        assertEquals(listOf(1, 0, 2),
+            sortedSongs(List(3) { song }, SongSort.DateAdded, true, dates).map { it.index })
+    }
+
+    @Test
     fun playlistAdditionsPreserveExistingDatesAndDoNotInventHistoricalDates() {
         val legacy = Playlist("local-test", "Test", listOf("a", "a", "b"), local = true)
         val appended = legacy.copy(songIds = legacy.songIds + "a").trackAdditions(legacy, 500)

@@ -120,6 +120,22 @@ class SubsonicRepositoryTest {
     }
 
     @Test
+    fun filterAndSortPreferencesSurviveRestart(): Unit = runBlocking {
+        val settings = AppSettings(libraryOnDevice = false, songSort = SongSort.Artist, songSortDescending = false)
+        repository.saveSettings(settings)
+        assertEquals(settings, SubsonicRepository(root, brainzUrl).restore().settings)
+    }
+
+    @Test
+    fun missingOrUnknownSortPreferencesUseNewestFirst(): Unit = runBlocking {
+        File(root, "settings.json").writeText("""{"songSort":"unknown"}""")
+        val settings = repository.restore().settings
+        assertTrue(settings.libraryOnDevice)
+        assertEquals(SongSort.DateAdded, settings.songSort)
+        assertTrue(settings.songSortDescending)
+    }
+
+    @Test
     fun artworkIsDeduplicatedAccountScopedAndAvailableOffline(): Unit = runBlocking {
         repository.connect(url, "user", "secret")
         val song = repository.refresh().single()

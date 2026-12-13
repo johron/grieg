@@ -52,8 +52,7 @@ class DiscordPresence(
                                 uploadDiscordArtwork(uri)
                             } catch (e: CancellationException) {
                                 throw e
-                            } catch (e: Exception) {
-                                println("[Artwork] Upload failed: ${e::class.simpleName}")
+                            } catch (_: Exception) {
                                 null
                             }
                             covers[key] = uploaded to (System.currentTimeMillis() +

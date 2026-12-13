@@ -64,6 +64,9 @@ class SubsonicRepository(
                     listenedPercent = value.int("listenedPercent", 50).coerceIn(1, 100),
                     scrobbleCapSeconds = value.int("scrobbleCapSeconds", 240).coerceIn(1, 1200),
                     minimumTrackSeconds = value.int("minimumTrackSeconds", 30).coerceIn(0, 300),
+                    libraryOnDevice = value.boolean("libraryOnDevice", true),
+                    songSort = SongSort.entries.find { it.name == value.string("songSort") } ?: SongSort.DateAdded,
+                    songSortDescending = value.boolean("songSortDescending", true),
                     discord = value["discord"]?.jsonObject?.let {
                         DiscordSettings(
                             it.boolean("enabled"),
@@ -244,6 +247,9 @@ class SubsonicRepository(
         lock.withLock {
             atomicWrite(File(root, "settings.json"), buildJsonObject {
                 put("volume", settings.volume)
+                put("libraryOnDevice", settings.libraryOnDevice)
+                put("songSort", settings.songSort.name)
+                put("songSortDescending", settings.songSortDescending)
                 put("serverScrobbling", settings.serverScrobbling)
                 put("listenBrainzEnabled", settings.listenBrainzEnabled)
                 put("listenBrainzToken", settings.listenBrainzToken)
@@ -410,9 +416,6 @@ class SubsonicRepository(
 
                 val mbid = album?.string("musicBrainzId").orEmpty()
 
-                println("[Artwork] Album ID: $albumId")
-                println("[Artwork] MusicBrainz ID: $mbid")
-
                 if (mbidPattern.matches(mbid)) {
                     requireNotNull(file.parentFile).mkdirs()
 
@@ -425,7 +428,6 @@ class SubsonicRepository(
 
                     "https://coverartarchive.org/release/$mbid/front-500"
                 } else {
-                    println("[Artwork] No valid MusicBrainz release ID")
                     null
                 }
             }

@@ -77,6 +77,9 @@ internal fun Playlist.trackAdditions(previous: Playlist?, now: Long): Playlist {
 }
 
 internal expect fun formatAddedDate(timestamp: Long): String
+internal fun Playlist.songAddedDate(index: Int, song: Song): Long =
+    addedAt.getOrElse(index) { 0 }.takeIf { it > 0 } ?: song.addedAt
+
 data class PlaylistCatalog(val playlists: List<Playlist>, val songs: List<Song>)
 
 data class Artwork(val localUri: String? = null, val publicUrl: String? = null)
@@ -94,6 +97,10 @@ data class DiscordSettings(
     val buttonUrl: String = "",
 )
 
+enum class SongSort(val label: String) {
+    Order("#"), Title("Title"), Artist("Artist"), Album("Album"), DateAdded("Date added"), Duration("Duration"),
+}
+
 data class AppSettings(
     val volume: Float = 1f,
     val serverScrobbling: Boolean = true,
@@ -103,6 +110,9 @@ data class AppSettings(
     val scrobbleCapSeconds: Int = 240,
     val minimumTrackSeconds: Int = 30,
     val discord: DiscordSettings = DiscordSettings(),
+    val libraryOnDevice: Boolean = true,
+    val songSort: SongSort = SongSort.DateAdded,
+    val songSortDescending: Boolean = true,
 ) {
     val scrobblingEnabled get() = serverScrobbling || (listenBrainzEnabled && listenBrainzToken.isNotBlank())
 }

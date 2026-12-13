@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -151,9 +152,18 @@ fun App(controller: MusicController) {
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { palette = true }) { Text("⌕", fontSize = 24.sp,
-                            modifier = Modifier.semantics { contentDescription = "Commands (Ctrl+K)" }) }
-                        TextButton(onClick = { settings = true }) { Text("Settings") }
+                        IconButton(onClick = { palette = true },
+                            modifier = Modifier.size(40.dp).semantics { contentDescription = "Commands (Ctrl+K)" }) {
+                            Canvas(Modifier.size(20.dp)) {
+                                val stroke = 2.dp.toPx()
+                                drawCircle(Lime, radius = size.width * .28f,
+                                    center = Offset(size.width * .42f, size.height * .42f), style = Stroke(stroke))
+                                drawLine(Lime, Offset(size.width * .63f, size.height * .63f),
+                                    Offset(size.width * .85f, size.height * .85f), strokeWidth = stroke, cap = StrokeCap.Round)
+                            }
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        TextButton(onClick = { settings = true }, modifier = Modifier.height(40.dp)) { Text("Settings") }
                     }
                     if (!state.ready) {
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -209,7 +219,7 @@ fun App(controller: MusicController) {
 
 @Composable
 private fun Library(state: MusicState, controller: MusicController, modifier: Modifier, onTextFocus: (Boolean) -> Unit) {
-    var onDevice by remember { mutableStateOf(true) }
+    val onDevice = state.settings.libraryOnDevice
     var query by remember { mutableStateOf("") }
     DisposableEffect(Unit) { onDispose { onTextFocus(false) } }
     val songs = remember(state.songs, state.downloaded, onDevice, query) {
@@ -224,11 +234,14 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
             Text("${state.downloaded.size} / ${state.songs.size} tracks", color = Muted, fontSize = 12.sp)
         }
         OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().onFocusChanged { onTextFocus(it.isFocused) }, singleLine = true,
+            trailingIcon = {
+                if (query.isNotEmpty()) SymbolButton("×", "Clear search", { query = "" })
+            },
             placeholder = { Text("Find a track, artist or album") }, shape = RoundedCornerShape(12.dp))
         FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp),
              horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(onDevice, { onDevice = true }, label = { Text("On device") })
-            FilterChip(!onDevice, { onDevice = false }, label = { Text("Server") })
+            FilterChip(onDevice, { controller.saveSettings(state.settings.copy(libraryOnDevice = true)) }, label = { Text("On device") })
+            FilterChip(!onDevice, { controller.saveSettings(state.settings.copy(libraryOnDevice = false)) }, label = { Text("Server") })
             TextButton(onClick = controller::refresh, enabled = !state.busy) { Text("Sync") }
             if (onDevice) {
                 TextButton(onClick = { controller.playAll(songs, shuffle = true) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
@@ -249,33 +262,8 @@ private fun Library(state: MusicState, controller: MusicController, modifier: Mo
                 Modifier.weight(1f),
             )
         } else {
-            SongTable(songs, state, controller, Modifier.weight(1f)) { _, song ->
-                val downloaded = song.id in state.downloaded
-                if (downloaded) {
-                    var menu by remember { mutableStateOf(false) }
-                    Box {
-                        SymbolButton("···", "Options for ${song.title}", { menu = true })
-                        DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(text = { Text("Add to top of queue") },
-                                onClick = { controller.enqueue(song); menu = false })
-                            DropdownMenuItem(text = { Text("Add to bottom of queue") },
-                                onClick = { controller.enqueue(song, atBottom = true); menu = false })
-                            state.playlists.filter { it.local }.forEach { playlist ->
-                                DropdownMenuItem(text = { Text("Add to ${playlist.name}") },
-                                    onClick = {
-                                        controller.saveLocalPlaylist(playlist.copy(songIds = playlist.songIds + song.id))
-                                        menu = false
-                                    })
-                            }
-                            DropdownMenuItem(text = { Text("Remove download") },
-                                onClick = { controller.removeDownload(song); menu = false })
-                        }
-                    }
-                } else {
-                    SymbolButton(if (song.id in state.downloadIds) "…" else "↓",
-                        "Download ${song.title}", { controller.download(listOf(song)) },
-                        enabled = !state.busy && song.id !in state.downloadIds)
-                }
+            SongTable(songs, state, controller, Modifier.weight(1f), resetKey = onDevice to query) { _, song ->
+                SongOptionsButton(song, controller)
             }
         }
     }
@@ -304,7 +292,7 @@ internal fun Queue(
             TextButton(onClick = controller::shuffleQueue, enabled = state.queue.upcoming.size > 1) { Text("Shuffle") }
         }
         Text(if (isDesktopPlatform) "Drag to reorder · right-click for options"
-            else "Hold to reorder · swipe to remove · tap for options", color = Muted, fontSize = 11.sp)
+            else "Hold to reorder · swipe to remove · tap to play", color = Muted, fontSize = 11.sp)
         Spacer(Modifier.height(16.dp))
         ScrollList(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(bottom = 20.dp)) {
             if (state.queue.history.isNotEmpty()) item("history-heading") {
@@ -312,13 +300,18 @@ internal fun Queue(
             }
             items(state.queue.history, key = { "history-${it.key}" }) { entry ->
                 songs[entry.songId]?.let { song ->
-                    SongRow(song, active = false, controller = controller,
-                        onClick = { controller.playFromHistory(entry.key) }) {}
+                    SongRow(song, active = false, controller = controller, queueEntry = entry,
+                        onClick = { controller.playQueueEntry(entry.key) }) {
+                        if (!isDesktopPlatform) SongOptionsButton(song, controller, entry)
+                    }
                 }
             }
             songs[state.queue.current?.songId]?.let { song -> item("now-playing") {
                 Text("Now playing", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 12.dp))
-                SongRow(song, active = true, controller = controller, onClick = controller::togglePlayback) {}
+                SongRow(song, active = true, controller = controller, queueEntry = state.queue.current,
+                    onClick = controller::togglePlayback) {
+                    if (!isDesktopPlatform) SongOptionsButton(song, controller, state.queue.current)
+                }
             } }
             // Keep headings in actual playback order, including when Previous puts a playlist
             // track ahead of manually queued tracks. Entries never silently change provenance.
@@ -365,9 +358,10 @@ internal fun Queue(
                                         translationY = if (item != null) drag.center - item.offset - item.size / 2f else 0f
                                         alpha = .85f
                                     }
-                                }, longPressMenu = false, openMenuOnClick = !isDesktopPlatform, onClick = {}) {
-                                if (isDesktopPlatform) SymbolButton("×", "Remove ${song.title} from queue",
-                                    { controller.removeFromQueue(entry.key) })
+                                }, longPressMenu = false, onClick = { controller.playQueueEntry(entry.key) }) {
+                                 if (isDesktopPlatform) SymbolButton("×", "Remove ${song.title} from queue",
+                                     { controller.removeFromQueue(entry.key) })
+                                 else SongOptionsButton(song, controller, entry)
                             }
                         }
                     }
@@ -430,7 +424,7 @@ internal fun NowPlaying(state: MusicState, controller: MusicController) {
     var seeking by remember(state.queue.current?.key) { mutableStateOf<Float?>(null) }
     val duration = state.player.durationMs.takeIf { it > 0 } ?: (song?.duration ?: 0) * 1000L
     val info: @Composable () -> Unit = {
-        if (song != null) SongContextMenu(song, controller, onClick = controller::togglePlayback) {
+        if (song != null) SongContextMenu(song, controller, queueEntry = state.queue.current, onClick = controller::togglePlayback) {
             NowPlayingInfo(song)
         } else NowPlayingInfo(null)
     }

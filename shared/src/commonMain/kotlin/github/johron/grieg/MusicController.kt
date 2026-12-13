@@ -93,10 +93,6 @@ class MusicController(
                 )
             }.distinctUntilChanged().collectLatest { (album, enabled, account) ->
 
-                println("[Artwork] Discord enabled: $enabled")
-                println("[Artwork] Account available: ${account != null}")
-                println("[Artwork] Album ID: $album")
-
                 if (!enabled || account == null)
                     return@collectLatest
 
@@ -107,11 +103,7 @@ class MusicController(
                 ) return@collectLatest
 
                 try {
-                    println("[Artwork] Calling repository")
-
                     val url = repository.publicAlbumArt(albumId)
-
-                    println("[Artwork] Resolved: ${url != null}")
 
                     if (url != null && state.value.account == account) {
                         update {
@@ -120,12 +112,11 @@ class MusicController(
                                         (albumId to url)
                             )
                         }
-                        println("[Artwork] Cache updated")
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
-                    println("[Artwork] Error: ${e::class.simpleName}")
+                } catch (_: Exception) {
+                    // Optional artwork must not interrupt playback.
                 }
             }
         }
@@ -577,6 +568,25 @@ class MusicController(
         }
     }
     fun restart() = seek(0)
+    fun playQueueEntry(key: String) = editQueue {
+        val current = state.value.queue
+        val index = current.upcoming.indexOfFirst { it.key == key }
+        when {
+            index >= 0 -> {
+                update { copy(queue = PlaybackQueue(
+                    current = current.upcoming[index],
+                    upcoming = current.upcoming.drop(index + 1),
+                    history = current.history + listOfNotNull(current.current) + current.upcoming.take(index),
+                )) }
+                loadCurrent()
+            }
+            current.history.any { it.key == key } -> {
+                update { copy(queue = queue.replayHistory(key)) }
+                loadCurrent()
+            }
+            current.current?.key == key -> player.play()
+        }
+    }
     fun playFromHistory(key: String) = editQueue {
         if (state.value.queue.history.any { it.key == key }) {
             update { copy(queue = queue.replayHistory(key)) }

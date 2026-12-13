@@ -114,6 +114,67 @@ class DesktopUiTest {
     }
 
     @Test
+    fun librarySearchCanBeCleared() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 1000, height = 700) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val song = Song("a", "Searchable track", "Artist", "Album", 90, "flac")
+            val controller = MusicController(QueueUiRepository(LibrarySnapshot(
+                account = ServerAccount("https://music.example", "listener", "token", "salt"),
+                songs = listOf(song), downloaded = setOf(song.id),
+            )), SilentPlayer(), scope)
+            try {
+                setContent { App(controller) }
+                waitUntil { controller.state.value.ready }
+                onNodeWithContentDescription("Clear search").assertDoesNotExist()
+                onNode(hasSetTextAction()).performTextInput("no matching track")
+                onNodeWithText("Nothing here matches.").assertIsDisplayed()
+                onNodeWithContentDescription("Clear search").performClick()
+                onNodeWithContentDescription("Clear search").assertDoesNotExist()
+                onNodeWithText("Searchable track").assertIsDisplayed()
+                onNodeWithText("Find a track, artist or album").assertIsDisplayed()
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun songTableStartsAtTopAndResetsForNewPagesAndSorting() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 1000, height = 600) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(QueueUiRepository(LibrarySnapshot()), SilentPlayer(), scope)
+            val songs = (0..99).map {
+                Song("$it", "Track ${it.toString().padStart(3, '0')}", "Artist", "Album", 90, "flac",
+                    addedAt = it + 1L)
+            }
+            var page by mutableStateOf(0)
+            try {
+                setContent {
+                    val state by controller.state.collectAsState()
+                    SongTable(songs, state, controller, Modifier.fillMaxSize(), resetKey = page) { _, _ -> }
+                }
+                onNodeWithText("Track 099").assertIsDisplayed()
+                val initialTop = onNodeWithText("Track 099").fetchSemanticsNode().boundsInRoot.top
+                onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+                onNodeWithText("Track 099").assertDoesNotExist()
+                runOnIdle { page++ }
+                onNodeWithText("Track 099").assertIsDisplayed()
+                assertEquals(initialTop, onNodeWithText("Track 099").fetchSemanticsNode().boundsInRoot.top)
+                onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+                onNodeWithContentDescription("Sort by Title, not sorted").performClick()
+                onNodeWithText("Track 000").assertIsDisplayed()
+                assertEquals(initialTop, onNodeWithText("Track 000").fetchSemanticsNode().boundsInRoot.top)
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
     fun songTableHeadersToggleSortOrder() {
         assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
         runDesktopComposeUiTest(width = 1000, height = 600) {
@@ -124,18 +185,25 @@ class DesktopUiTest {
                 Song("b", "Long track", "Alpha", "First", 240, "flac"),
             )
             try {
-                setContent { SongTable(songs, MusicState(songs = songs), controller, Modifier.fillMaxSize()) { _, _ -> } }
+                setContent {
+                    val state by controller.state.collectAsState()
+                    SongTable(songs, state, controller, Modifier.fillMaxSize()) { _, _ -> }
+                }
+                onNodeWithContentDescription("Sort by Date added, descending").assertExists()
                 onNodeWithContentDescription("Sort by Artist, not sorted").performClick()
                 assertTrue(onNodeWithText("Long track").fetchSemanticsNode().boundsInRoot.top <
                     onNodeWithText("Short track").fetchSemanticsNode().boundsInRoot.top)
+                assertTrue(onNodeWithText("1").fetchSemanticsNode().boundsInRoot.top <
+                    onNodeWithText("2").fetchSemanticsNode().boundsInRoot.top)
                 onNodeWithContentDescription("Sort by Artist, ascending").performClick()
                 assertTrue(onNodeWithText("Short track").fetchSemanticsNode().boundsInRoot.top <
                     onNodeWithText("Long track").fetchSemanticsNode().boundsInRoot.top)
                 onNodeWithContentDescription("Sort by Duration, not sorted").performClick()
                 onNodeWithContentDescription("Sort by Duration, ascending").assertExists()
                 onNodeWithContentDescription("Sort by Date added, not sorted").performClick()
-                onNodeWithContentDescription("Sort by Date added, ascending").performClick()
                 onNodeWithContentDescription("Sort by Date added, descending").assertExists()
+                onNodeWithContentDescription("Sort by Date added, descending").performClick()
+                onNodeWithContentDescription("Sort by Date added, ascending").assertExists()
             } finally {
                 runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
                 scope.cancel()
@@ -151,15 +219,18 @@ class DesktopUiTest {
             val controller = MusicController(QueueUiRepository(LibrarySnapshot()), SilentPlayer(), scope)
             val song = Song("a", "Mobile track", "Artist", "Album", 90, "flac")
             try {
-                setContent { SongTable(listOf(song), MusicState(), controller, Modifier.fillMaxSize()) { _, _ -> } }
+                setContent {
+                    val state by controller.state.collectAsState()
+                    SongTable(listOf(song), state, controller, Modifier.fillMaxSize()) { _, _ -> }
+                }
                 onNodeWithText("Mobile track").assertIsDisplayed()
                 onNodeWithContentDescription("Sort by Artist, not sorted").assertDoesNotExist()
-                onNodeWithText("Sort: Original order ↑").performClick()
+                onNodeWithText("Sort: Date added ↓").performClick()
                 onNodeWithText("Album").performClick()
                 onNodeWithText("Sort: Album ↑").assertIsDisplayed()
                 onNodeWithText("Sort: Album ↑").performClick()
                 onNodeWithText("Date added").performClick()
-                onNodeWithText("Sort: Date added ↑").assertIsDisplayed()
+                onNodeWithText("Sort: Date added ↓").assertIsDisplayed()
             } finally {
                 runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
                 scope.cancel()
@@ -431,10 +502,88 @@ class DesktopUiTest {
                 onNodeWithText("Remove from queue").performClick()
                 waitUntil { controller.state.value.queue.upcoming.none { it.key == "first" } }
                 onNodeWithText("Track 4").performMouseInput { click(button = MouseButton.Secondary) }
-                onNodeWithText("Add to top of queue").performClick()
+                onNodeWithText("Play next").performClick()
                 waitUntil { controller.state.value.queue.upcoming.first().songId == "4" }
                 assertTrue(controller.state.value.queue.upcoming.first().userAdded)
                 assertEquals("4", controller.state.value.queue.upcoming.last().songId)
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun rightClickMenuIsAnchoredAtPointerInsteadOfBelowTheRow() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 600, height = 600) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(QueueUiRepository(LibrarySnapshot()), SilentPlayer(), scope)
+            val song = Song("a", "Tall song row", "Artist", "Album", 90, "flac")
+            try {
+                setContent {
+                    SongContextMenu(song, controller, Modifier.height(160.dp), onClick = {}) {
+                        Box(Modifier.fillMaxSize()) { Text(song.title) }
+                    }
+                }
+                val rowTop = onNodeWithText(song.title).fetchSemanticsNode().boundsInWindow.top
+                onNodeWithText(song.title).performMouseInput {
+                    click(Offset(20f, 10f), button = MouseButton.Secondary)
+                }
+                val playTop = onNodeWithText("Play").fetchSemanticsNode().boundsInWindow.top
+                assertTrue(playTop >= rowTop && playTop < rowTop + 80f,
+                    "Menu should open near the pointer, not below the 160dp row: $playTop")
+            } finally {
+                runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun queueContextMenusShareActionsAndRowsSkipToTheirEntryWithoutOptionsButtons() {
+        assumeTrue(System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        runDesktopComposeUiTest(width = 600, height = 800) {
+            val songs = (1..4).map { Song("$it", "Track $it", "Artist", "Album", 180, "flac") }
+            val repository = QueueUiRepository(LibrarySnapshot(
+                songs = songs, downloaded = songs.map { it.id }.toSet(),
+                queue = PlaybackQueue(QueueEntry("current", "1"),
+                    listOf(QueueEntry("first", "2"), QueueEntry("second", "3"), QueueEntry("third", "4"))),
+            ))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+            val controller = MusicController(repository, SilentPlayer(), scope)
+            try {
+                setContent {
+                    val state by controller.state.collectAsState()
+                    Queue(state, controller, Modifier.fillMaxSize())
+                }
+                waitUntil { controller.state.value.ready }
+                onNodeWithText("Track 2").performMouseInput { click(button = MouseButton.Secondary) }
+                onNodeWithText("Play").assertIsDisplayed()
+                onNodeWithText("Play next").assertIsDisplayed()
+                onNodeWithText("Add to queue").assertIsDisplayed()
+                onNodeWithText("Remove from queue").assertIsDisplayed()
+                onNodeWithText("Play").performClick()
+                waitUntil { controller.state.value.queue.current?.key == "first" }
+                onNodeWithContentDescription("Options for Track 3").assertDoesNotExist()
+                onNodeWithText("Track 3").performMouseInput { click(button = MouseButton.Secondary) }
+                onNodeWithText("Play").assertIsDisplayed()
+                onNodeWithText("Play next").assertIsDisplayed()
+                onNodeWithText("Add to queue").assertIsDisplayed()
+                onNodeWithText("Remove from queue").assertIsDisplayed()
+                onNodeWithText("Play").performClick()
+                waitUntil { controller.state.value.queue.current?.key == "second" }
+                onNodeWithText("Track 4").performClick()
+                waitUntil { controller.state.value.queue.current?.key == "third" }
+                assertTrue(controller.state.value.queue.upcoming.isEmpty())
+                assertEquals(listOf("current", "first", "second"),
+                    controller.state.value.queue.history.map { it.key })
+                onNodeWithContentDescription("Options for Track 2").assertDoesNotExist()
+                onNodeWithText("Track 2").performMouseInput { click(button = MouseButton.Secondary) }
+                onNodeWithText("Remove from queue").assertDoesNotExist()
+                onNodeWithText("Play").performClick()
+                waitUntil { controller.state.value.queue.current?.key == "first" }
+                assertEquals(listOf("second", "third"), controller.state.value.queue.upcoming.map { it.key })
             } finally {
                 runBlocking { withContext(Dispatchers.Swing) { controller.close() } }
                 scope.cancel()
@@ -509,7 +658,7 @@ class DesktopUiTest {
                 }
                 waitUntil { controller.state.value.queue.upcoming.first().songId == "3" }
                 assertEquals(2, controller.state.value.queue.upcoming.size)
-                onNodeWithText("Add to top of queue").assertDoesNotExist()
+                onNodeWithText("Play next").assertDoesNotExist()
                 onNodeWithText("Track 2").performTouchInput { swipeLeft() }
                 mainClock.advanceTimeBy(500)
                 waitUntil { controller.state.value.queue.upcoming.none { it.key == "first" } }

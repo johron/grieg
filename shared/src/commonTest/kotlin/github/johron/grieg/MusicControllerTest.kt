@@ -303,6 +303,36 @@ class MusicControllerTest {
     }
 
     @Test
+    fun queueSelectionSkipsToExactOccurrenceAndPreservesHistory() = runTest {
+        val repository = FakeRepository()
+        val player = FakePlayer()
+        val controller = MusicController(repository, player, backgroundScope)
+        runCurrent()
+        controller.playAll(List(4) { repository.song })
+        runCurrent()
+        val original = controller.state.value.queue
+        val target = original.upcoming[1]
+        controller.playQueueEntry(target.key)
+        runCurrent()
+        val selected = controller.state.value.queue
+        assertEquals(target, selected.current)
+        assertEquals(original.upcoming.drop(2), selected.upcoming)
+        assertEquals(listOf(original.current, original.upcoming[0]), selected.history)
+        assertTrue(player.state.value.playing)
+        controller.playQueueEntry(original.current!!.key)
+        runCurrent()
+        assertEquals(original, controller.state.value.queue)
+        controller.playQueueEntry("missing")
+        runCurrent()
+        assertEquals(original, controller.state.value.queue)
+        player.pause()
+        controller.playQueueEntry(original.current.key)
+        runCurrent()
+        assertEquals(original, controller.state.value.queue)
+        assertTrue(player.state.value.playing)
+    }
+
+    @Test
     fun historySelectionReplaysWithoutDiscardingTheForwardQueue() = runTest {
         val repository = FakeRepository()
         val controller = MusicController(repository, FakePlayer(), backgroundScope)
