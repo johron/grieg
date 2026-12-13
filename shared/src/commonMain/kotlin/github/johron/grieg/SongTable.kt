@@ -109,8 +109,8 @@ internal fun SongTable(
                     val song = entry.value
                     val downloaded = song.id in state.downloaded
                     val active = state.queue.current?.songId == song.id
-                    SwipeAction(downloaded && !isDesktopPlatform, "＋  Add to top of queue",
-                        onSwipe = { controller.enqueue(song) }) {
+                    SwipeAction(downloaded && !isDesktopPlatform, "＋  Add to queue",
+                        onSwipe = { controller.enqueue(song, atBottom = true) }) {
                         SongContextMenu(song, controller, onClick = {
                             if (downloaded) controller.play(song) else controller.download(listOf(song))
                         }, extraItems = { dismiss -> menuItems(entry.index, song, dismiss) }) {
