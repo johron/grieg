@@ -72,7 +72,7 @@
 
           src = pkgs.fetchurl {
             url = "https://github.com/johron/grieg/releases/download/1.1.1/grieg-linux-x86_64.jar";
-            hash = "sha256-6pa1wNbgYo0GV1HEFxYjavZvY5tF5YHef4b40QFyTlA=";
+            hash = "sha256-i/xUXhP1MuOy6HtdioOGM3SJ9ydF4UGNcJX2jTRzsDE=";
           };
 
           dontUnpack = true;
