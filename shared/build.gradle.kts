@@ -69,7 +69,7 @@ kotlin {
         androidMain.get().dependsOn(javaMain)
         jvmMain.get().dependsOn(javaMain)
         jvmMain.dependencies {
-            implementation(libs.vlcj)
+            implementation(libs.jna)
             implementation(libs.kotlinx.coroutinesSwing)
             api(libs.dbus.core)
             implementation(libs.dbus.transport)

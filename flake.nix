@@ -59,20 +59,20 @@
 
           wayland
           libxkbcommon
-          vlc
+          mpv-unwrapped
 
           stdenv.cc.cc.lib
           alsa-lib
           libpulseaudio
         ];
 
-        grieg = pkgs.stdenvNoCC.mkDerivation {
+        grieg = pkgs.stdenvNoCC.mkDerivation rec {
           pname = "grieg";
-          version = "1.1.1";
+          version = "1.2.0";
 
           src = pkgs.fetchurl {
-            url = "https://github.com/johron/grieg/releases/download/1.1.1/grieg-linux-x86_64.jar";
-            hash = "sha256-i/xUXhP1MuOy6HtdioOGM3SJ9ydF4UGNcJX2jTRzsDE=";
+            url = "https://github.com/johron/grieg/releases/download/${version}/grieg-linux-x86_64.jar";
+            hash = "sha256-9Px099Yk58VPSB4JslmDxMd/NXmQNdwkuf0sXMaAy40=";
           };
 
           dontUnpack = true;
@@ -93,10 +93,9 @@
             # AWT needs this for resize events under non-reparenting WMs (e.g. Hyprland).
             makeWrapper ${jdk}/bin/java $out/bin/grieg \
               --set-default _JAVA_AWT_WM_NONREPARENTING 1 \
-              --add-flags "-Djna.library.path=${pkgs.lib.makeLibraryPath [ pkgs.vlc ]}" \
+              --add-flags "-Djna.library.path=${pkgs.lib.makeLibraryPath [ pkgs.mpv-unwrapped ]}" \
               --add-flags "-jar $out/share/grieg/grieg.jar" \
-              --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
-              --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.vlc ]}"
+              --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}"
 
             mkdir -p $out/share/applications
             install -Dm644 ${./assets/grieg-desktop.svg} $out/share/icons/hicolor/scalable/apps/grieg.svg
@@ -146,7 +145,6 @@
             pkgs.kotlin
             androidSdk
             pkgs.android-tools
-            pkgs.vlc
           ]
           ++ runtimeLibs;
 

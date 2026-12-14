@@ -28,7 +28,7 @@ Your password isn't saved, but a reusable authentication token is. Use HTTPS whe
 ## Build and run
 
 Requires JDK 21 and the Android SDK versions in `gradle/libs.versions.toml`.
-For Linux, install VLC/libVLC. `nix develop` provides the development dependencies.
+For Linux, install mpv/libmpv (mpv 0.38 or newer). `nix develop` provides the development dependencies.
 
 ```sh
 # Run on Linux

@@ -9,24 +9,20 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import kotlin.test.*
-import uk.co.caprica.vlcj.player.base.State
 
 class DesktopPlaybackTest {
     @Test
-    fun bufferingDoesNotReportAPauseButRealPausesAndErrorsDo() {
-        val playing = PlayerState(playing = true)
-        assertTrue(desktopReportsPlaying(true, State.OPENING, playing))
-        assertTrue(desktopReportsPlaying(true, State.BUFFERING, playing))
-        assertTrue(desktopReportsPlaying(true, State.PLAYING, playing))
-        assertFalse(desktopReportsPlaying(true, State.PAUSED, playing))
-        assertFalse(desktopReportsPlaying(false, State.PLAYING, playing))
-        assertFalse(desktopReportsPlaying(true, State.ENDED, playing))
-        assertFalse(desktopReportsPlaying(true, State.ERROR, playing))
+    fun engineOptionsDisableConfigurationAndVideo() {
+        val options = desktopMpvOptions().toMap()
+        assertEquals("no", options["config"])
+        assertEquals("no", options["load-scripts"])
+        assertEquals("no", options["video"])
+        assertEquals("no", options["audio-display"])
     }
 
     @Test
-    fun repeatedPlayDuringOpeningAndPlaybackDoesNotRestartVlc(): Unit = runBlocking {
-        assumeTrue("Requires libVLC.", System.getenv("GRIEG_NATIVE_TESTS") == "1")
+    fun repeatedPlayDuringOpeningAndPlaybackDoesNotRestartMpv(): Unit = runBlocking {
+        assumeTrue("Requires libmpv.", System.getenv("GRIEG_NATIVE_TESTS") == "1")
         val file = silentWav(10)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
         val trace = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -35,7 +31,7 @@ class DesktopPlaybackTest {
         try {
             withContext(Dispatchers.Swing) {
                 player.load(file.path, song, 0, true)
-                repeat(5) { player.play() } // Before VLC can dispatch its first Playing event.
+                repeat(5) { player.play() } // Before mpv finishes opening the file.
             }
             withTimeout(5000) { player.state.first { it.positionMs >= 750 || it.error != null } }
             assertNull(player.state.value.error)
@@ -63,15 +59,8 @@ class DesktopPlaybackTest {
     }
 
     @Test
-    fun startOptionsOnlySpecifyAResumePositionWhenNeeded() {
-        assertContentEquals(arrayOf(":no-video", ":no-spu"), desktopMediaOptions(0))
-        assertContentEquals(arrayOf(":no-video", ":no-spu"), desktopMediaOptions(-100))
-        assertContentEquals(arrayOf(":no-video", ":no-spu", ":start-time=1.5"), desktopMediaOptions(1500))
-    }
-
-    @Test
     fun nativeTrackStartupDoesNotRewindOrBrieflyPause(): Unit = runBlocking {
-        assumeTrue("Requires libVLC and desktop runtime libraries.", System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        assumeTrue("Requires libmpv and desktop runtime libraries.", System.getenv("GRIEG_NATIVE_TESTS") == "1")
         val file = silentWav(6)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
         val player = withContext(Dispatchers.Swing) { DesktopLocalPlayer(scope) }
@@ -110,7 +99,7 @@ class DesktopPlaybackTest {
 
     @Test
     fun nativePlayerHandlesTrackChangesAndRepeatedClose(): Unit = runBlocking {
-        assumeTrue("Requires libVLC and desktop runtime libraries.", System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        assumeTrue("Requires libmpv and desktop runtime libraries.", System.getenv("GRIEG_NATIVE_TESTS") == "1")
         val file = silentWav(3)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
         val player = withContext(Dispatchers.Swing) { DesktopLocalPlayer(scope) }
@@ -139,6 +128,42 @@ class DesktopPlaybackTest {
                 player.play()
             }
             delay(400) // Queued native callbacks must not use released handles.
+        } finally {
+            withContext(Dispatchers.Swing) { player.close() }
+            scope.cancel()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun nativePlayerSeeksDuringOpeningReportsEofAndReportsMissingFiles(): Unit = runBlocking {
+        assumeTrue("Requires libmpv.", System.getenv("GRIEG_NATIVE_TESTS") == "1")
+        val file = silentWav(3)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+        val player = withContext(Dispatchers.Swing) { DesktopLocalPlayer(scope) }
+        val song = Song("silence", "Silence", "Test", "Test", 3, "wav")
+        try {
+            withContext(Dispatchers.Swing) {
+                player.setVolume(0.25f)
+                player.load(file.path, song, 0, false)
+                player.seek(1750)
+            }
+            delay(400)
+            assertNull(player.state.value.error)
+            assertFalse(player.state.value.playing)
+            assertTrue(kotlin.math.abs(player.state.value.positionMs - 1750) < 25, "${player.state.value}")
+            withContext(Dispatchers.Swing) { player.play() }
+            val ended = withTimeout(5000) { player.state.first { it.ended || it.error != null } }
+            assertNull(ended.error)
+            assertTrue(ended.ended)
+            assertFalse(ended.playing)
+            withContext(Dispatchers.Swing) { player.load(file.path + ".missing", song, 0, true) }
+            val failed = withTimeout(5000) { player.state.first { it.error != null } }
+            assertFalse(failed.playing)
+            assertFalse(failed.ended)
+            withContext(Dispatchers.Swing) { player.stop() }
+            delay(250)
+            assertEquals(PlayerState(), player.state.value)
         } finally {
             withContext(Dispatchers.Swing) { player.close() }
             scope.cancel()

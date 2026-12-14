@@ -25,7 +25,7 @@ compose.desktop {
             targetFormats(TargetFormat.Deb)
             modules("java.net.http", "jdk.unsupported")
             packageName = "github.johron.grieg"
-            packageVersion = "1.1.1"
+            packageVersion = "1.2.0"
             linux {
                 iconFile.set(project.file("src/main/resources/grieg.png"))
             }

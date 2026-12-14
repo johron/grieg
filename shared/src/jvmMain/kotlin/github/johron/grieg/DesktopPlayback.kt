@@ -1,241 +1,239 @@
 package github.johron.grieg
 
+import com.sun.jna.Memory
+import com.sun.jna.Native
+import com.sun.jna.NativeLibrary
+import com.sun.jna.Platform
+import com.sun.jna.Pointer
+import com.sun.jna.Library
+import com.sun.jna.StringArray
+import com.sun.jna.Structure
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import uk.co.caprica.vlcj.factory.MediaPlayerFactory
-import uk.co.caprica.vlcj.player.base.MediaPlayer
-import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
-import uk.co.caprica.vlcj.player.base.State
-import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import java.io.File
+import kotlin.math.roundToLong
 
+/** All native calls, including event polling, stay on the caller's desktop dispatcher. */
 class DesktopLocalPlayer(
     private val scope: CoroutineScope,
     private val trace: (String) -> Unit = PlaybackTrace::log,
 ) : LocalPlayer {
     private val mutableState = MutableStateFlow(PlayerState())
     override val state = mutableState.asStateFlow()
-    private var player: MediaPlayer? = null
-    private var factory: MediaPlayerFactory? = null
-    private var listener: MediaPlayerEventAdapter? = null
-    private var generation = 0L
+    private var api: MpvLibrary? = null
+    private var handle: Pointer? = null
     private var closed = false
-    // Only explicit seeks made while VLC is opening need a post-start seek.
-    private var pendingStartSeek: Long? = null
-    private var startupPositionFloor: Long? = null
+    private var loaded = false
+    private var activeEntry: Long? = null
     private var awaitingStart = false
+    private var pendingSeek: Long? = null
+    private var positionFloor = 0L
     private var playRequested = false
-    private var startIssued = false
     private var volume = 1f
-    private var lastNativeState: State? = null
-    private var lastNativeTime = 0L
     private val ticker = scope.launch {
         while (isActive) {
-            player?.takeUnless { closed }?.let { player ->
-                val status = player.status()
-                val nativeState = status.state()
-                val time = status.time()
-                if (nativeState != lastNativeState || time < lastNativeTime - 100) {
-                    trace("poll generation=$generation state=$nativeState time=$time previous=$lastNativeTime requested=$playRequested opening=$awaitingStart")
-                }
-                lastNativeState = nativeState
-                lastNativeTime = time
-                val floor = startupPositionFloor
-                if (floor != null && time >= floor) startupPositionFloor = null
-                mutableState.value = mutableState.value.copy(
-                    // Buffering is not a user pause. isPlaying flips false during VLC
-                    // buffering and made MPRIS/UI alternate Playing/Paused spuriously.
-                    playing = desktopReportsPlaying(playRequested, nativeState, mutableState.value),
-                    // libVLC can report time=0 briefly before applying :start-time.
-                    // Do not publish that transient reset to the UI/MPRIS.
-                    positionMs = if (awaitingStart || time < 0 || (floor != null && time < floor) ||
-                        ((nativeState == State.BUFFERING || nativeState == State.OPENING) &&
-                            time < mutableState.value.positionMs))
-                        mutableState.value.positionMs else time,
-                    durationMs = status.length().takeIf { it > 0 } ?: mutableState.value.durationMs,
-                )
-            }
-            delay(250)
+            if (!closed && handle != null) poll()
+            delay(100)
         }
     }
 
-    private fun engine(): MediaPlayer? {
+    private fun engine(): Pointer? {
         if (closed) return null
-        player?.let { return it }
+        handle?.let { return it }
         return try {
-            NativeDiscovery().discover()
-            // Ignore the user's VLC configuration (visualizers/interfaces can create native windows).
-            val mediaFactory = MediaPlayerFactory("--ignore-config", "--intf=dummy", "--no-video",
-                "--no-spu", "--no-osd", "--no-metadata-network-access", "--audio-visual=none", "--quiet")
-            factory = mediaFactory
-            mediaFactory.mediaPlayers().newMediaPlayer().also {
-                player = it
-                it.audio().setVolume((volume * 100).toInt())
+            // The JVM adopts the desktop locale, but libmpv requires C numeric
+            // formatting. Leave the user's other locale categories unchanged.
+            NativeLibrary.getInstance(Platform.C_LIBRARY_NAME).getFunction("setlocale")
+                .invokeString(arrayOf<Any>(if (Platform.isLinux()) 1 else 4, "C"), false)
+            val mpv = Native.load("mpv", MpvLibrary::class.java)
+            api = mpv
+            val instance = checkNotNull(mpv.mpv_create()) { "mpv_create failed" }
+            handle = instance
+            for (option in desktopMpvOptions()) {
+                check(mpv.mpv_set_option_string(instance, option.first, option.second) >= 0)
             }
+            check(mpv.mpv_initialize(instance) >= 0) { "mpv_initialize failed" }
+            command("set", "volume", (volume * 100).toString())
+            instance
         } catch (e: Exception) {
-            e.printStackTrace()
-            factory?.release()
-            factory = null
-            mutableState.value = PlayerState(error = "Install VLC (libvlc) to enable local playback, then restart Grieg.")
+            engineFailed(e)
             null
         } catch (e: UnsatisfiedLinkError) {
-            e.printStackTrace()
-            mutableState.value = PlayerState(error = "VLC libraries were not found. Install VLC and restart Grieg.")
+            engineFailed(e)
             null
         }
     }
 
-    private fun detachListener() {
-        generation++
-        listener?.let { player?.events()?.removeMediaPlayerEventListener(it) }
-        listener = null
+    private fun engineFailed(error: Throwable) {
+        trace("mpv initialization failed: $error")
+        handle?.let { api?.mpv_terminate_destroy(it) }
+        handle = null
+        api = null
+        mutableState.value = PlayerState(error = "Could not initialize mpv. Install libmpv and restart Grieg.")
     }
 
-    private fun attachListener(player: MediaPlayer) {
-        val expected = generation
-        fun dispatch(action: () -> Unit) {
-            scope.launch { if (!closed && generation == expected) action() }
-        }
-        listener = object : MediaPlayerEventAdapter() {
-            override fun finished(mediaPlayer: MediaPlayer) {
-                dispatch {
-                    trace("event generation=$expected finished")
-                    playRequested = false
-                    startIssued = false
-                    mutableState.value = mutableState.value.copy(playing = false, ended = true)
-                }
-            }
-            override fun error(mediaPlayer: MediaPlayer) {
-                dispatch {
-                    trace("event generation=$expected error")
-                    playRequested = false
-                    startIssued = false
+    private fun command(vararg args: String): Boolean {
+        val instance = handle ?: return false
+        return api!!.mpv_command(instance, StringArray(args)) >= 0
+    }
+
+    private fun number(name: String): Double? = Memory(8).use { value ->
+        if (api!!.mpv_get_property(handle!!, name, MPV_FORMAT_DOUBLE, value) >= 0)
+            value.getDouble(0) else null
+    }
+
+    private fun poll() {
+        while (true) {
+            val event = MpvEvent(api!!.mpv_wait_event(handle!!, 0.0))
+            when (event.eventId) {
+                MPV_EVENT_NONE -> break
+                MPV_EVENT_START_FILE -> activeEntry = event.data?.getLong(0)
+                MPV_EVENT_FILE_LOADED -> {
                     awaitingStart = false
-                    mutableState.value = mutableState.value.copy(playing = false,
-                        error = "VLC could not decode this local file.")
+                    pendingSeek?.let { command("seek", (it / 1000.0).toString(), "absolute+exact") }
+                    pendingSeek = null
                 }
-            }
-            override fun playing(mediaPlayer: MediaPlayer) {
-                // vlcj callbacks run on VLC threads; native calls must be dispatched off them.
-                dispatch {
-                    trace("event generation=$expected playing pendingSeek=$pendingStartSeek requested=$playRequested")
-                    val pending = pendingStartSeek
-                    pendingStartSeek = null
-                    awaitingStart = false
-                    pending?.let { mediaPlayer.controls().setTime(it) }
-                    // Pause may have been requested before VLC finished opening.
-                    if (!playRequested) mediaPlayer.controls().setPause(true)
-                    mutableState.value = mutableState.value.copy(playing = playRequested)
+                MPV_EVENT_END_FILE -> {
+                    val data = event.data ?: continue
+                    // Replacing/stopping a track also produces end-file. Never let it
+                    // end the new track or consume its saved startup position.
+                    if (data.getLong(8) != activeEntry) continue
+                    val reason = data.getInt(0)
+                    if (reason == MPV_END_FILE_REASON_EOF || reason == MPV_END_FILE_REASON_ERROR) {
+                        playRequested = false
+                        awaitingStart = false
+                        mutableState.value = mutableState.value.copy(
+                            playing = false,
+                            ended = reason == MPV_END_FILE_REASON_EOF,
+                            error = if (reason == MPV_END_FILE_REASON_ERROR)
+                                "mpv could not open or decode this local file." else null,
+                        )
+                    }
                 }
-            }
-            override fun buffering(mediaPlayer: MediaPlayer, newCache: Float) {
-                if (newCache == 0f || newCache >= 100f) dispatch {
-                    trace("event generation=$expected buffering=$newCache")
-                }
-            }
-            override fun paused(mediaPlayer: MediaPlayer) {
-                dispatch {
-                    trace("event generation=$expected paused requested=$playRequested")
-                }
-            }
-            override fun stopped(mediaPlayer: MediaPlayer) {
-                dispatch { trace("event generation=$expected stopped") }
             }
         }
-        player.events().addMediaPlayerEventListener(listener)
+        if (!loaded || awaitingStart || mutableState.value.ended || mutableState.value.error != null) return
+        val position = number("time-pos")?.let { (it * 1000).roundToLong().coerceAtLeast(0) }
+        val duration = number("duration")?.let { (it * 1000).roundToLong() }?.takeIf { it > 0 }
+        mutableState.value = mutableState.value.copy(
+            // Cache buffering is not a user pause.
+            playing = playRequested,
+            // Audio-output latency can briefly put mpv's clock before the
+            // requested start/seek. Do not expose that rewind to the UI/MPRIS.
+            positionMs = position?.coerceAtLeast(positionFloor) ?: mutableState.value.positionMs,
+            durationMs = duration ?: mutableState.value.durationMs,
+        )
     }
 
     override fun load(path: String, song: Song, positionMs: Long, play: Boolean) {
-        val player = engine() ?: return
-        detachListener()
-        trace("command load generation=$generation format=${song.suffix.filter(Char::isLetterOrDigit).take(8)} position=$positionMs play=$play")
-        player.controls().stop()
-        playRequested = play
-        startIssued = false
-        mutableState.value = PlayerState(playing = play, positionMs = positionMs, durationMs = song.duration * 1000L)
-        pendingStartSeek = null
-        startupPositionFloor = positionMs.takeIf { it > 0 }
+        if (engine() == null) return
+        // Drain queued notifications from the previous file before replacing it.
+        poll()
+        activeEntry = null
         awaitingStart = true
-        attachListener(player)
-        val options = desktopMediaOptions(positionMs)
-        val prepared = player.media().prepare(File(path).absolutePath, *options)
-        if (!prepared) {
+        pendingSeek = null
+        loaded = true
+        playRequested = play
+        val start = positionMs.coerceAtLeast(0)
+        positionFloor = start
+        mutableState.value = PlayerState(playing = play, positionMs = start, durationMs = song.duration * 1000L)
+        command("set", "pause", if (play) "no" else "yes")
+        trace("native start position=$start play=$play")
+        // Per-file start applies before decoding, including for paused restores.
+        if (!command("loadfile", File(path).absolutePath, "replace", "-1", "start=${start / 1000.0}")) {
             awaitingStart = false
             playRequested = false
-            mutableState.value = mutableState.value.copy(error = "Could not open this local file.")
-        } else if (play) {
-            startIssued = true
-            trace("native start generation=$generation")
-            player.controls().play()
+            mutableState.value = mutableState.value.copy(playing = false, error = "Could not open this local file.")
         }
     }
+
     override fun play() {
-        if (closed) return
-        trace("command play generation=$generation opening=$awaitingStart issued=$startIssued requested=$playRequested")
-        if (playRequested && startIssued && mutableState.value.playing) return
-        val native = player ?: return
+        if (closed || !loaded || playRequested) return
         playRequested = true
+        command("set", "pause", "no")
         mutableState.value = mutableState.value.copy(playing = true)
-        if (awaitingStart) {
-            if (!startIssued) {
-                startIssued = true
-                trace("native start generation=$generation")
-                native.controls().play()
-            } else native.controls().setPause(false)
-        } else native.controls().setPause(false)
     }
+
     override fun pause() {
         if (closed) return
-        trace("command pause generation=$generation")
         playRequested = false
+        command("set", "pause", "yes")
         mutableState.value = mutableState.value.copy(playing = false)
-        player?.controls()?.setPause(true)
     }
+
     override fun seek(positionMs: Long) {
-        trace("command seek generation=$generation position=$positionMs opening=$awaitingStart")
-        startupPositionFloor = null
-        if (awaitingStart) pendingStartSeek = positionMs.coerceAtLeast(0)
-        if (!closed && !awaitingStart) player?.controls()?.setTime(positionMs)
+        if (closed || !loaded) return
+        val position = positionMs.coerceAtLeast(0)
+        positionFloor = position
+        trace("command seek position=$position opening=$awaitingStart")
+        if (awaitingStart) pendingSeek = position
+        else command("seek", (position / 1000.0).toString(), "absolute+exact")
+        mutableState.value = mutableState.value.copy(positionMs = position)
     }
+
     override fun setVolume(volume: Float) {
         this.volume = volume.coerceIn(0f, 1f)
-        if (!closed) player?.audio()?.setVolume((this.volume * 100).toInt())
+        if (!closed) command("set", "volume", (this.volume * 100).toString())
     }
+
     override fun stop() {
         if (closed) return
-        trace("command stop generation=$generation")
-        detachListener()
+        loaded = false
         playRequested = false
-        startIssued = false
-        player?.controls()?.stop()
         awaitingStart = false
-        pendingStartSeek = null
-        startupPositionFloor = null
+        pendingSeek = null
+        activeEntry = null
+        command("stop")
         mutableState.value = PlayerState()
     }
+
     override fun close() {
         if (closed) return
         closed = true
-        trace("command close generation=$generation")
         ticker.cancel()
-        detachListener()
-        try { player?.release() } finally {
-            player = null
-            factory?.release()
-            factory = null
-        }
+        handle?.let { api?.mpv_terminate_destroy(it) }
+        handle = null
+        api = null
     }
-
 }
 
-/** Resume before decoding begins, rather than replaying the intro and seeking after Playing. */
-internal fun desktopMediaOptions(positionMs: Long): Array<String> = buildList {
-    add(":no-video")
-    add(":no-spu")
-    if (positionMs > 0) add(":start-time=${positionMs / 1000.0}")
-}.toTypedArray()
+/** Disable user configuration, video windows, scripts, and network side effects. */
+internal fun desktopMpvOptions(): List<Pair<String, String>> = listOf(
+    "config" to "no",
+    "load-scripts" to "no",
+    "video" to "no",
+    "audio-display" to "no",
+    "osc" to "no",
+    "input-default-bindings" to "no",
+    "ytdl" to "no",
+    "terminal" to "no",
+    "idle" to "yes",
+)
 
-internal fun desktopReportsPlaying(requested: Boolean, nativeState: State, previous: PlayerState): Boolean =
-    requested && nativeState != State.PAUSED && nativeState != State.ENDED && nativeState != State.ERROR &&
-        !previous.ended && previous.error == null
+internal interface MpvLibrary : Library {
+    fun mpv_create(): Pointer?
+    fun mpv_set_option_string(handle: Pointer, name: String, value: String): Int
+    fun mpv_initialize(handle: Pointer): Int
+    fun mpv_command(handle: Pointer, args: StringArray): Int
+    fun mpv_get_property(handle: Pointer, name: String, format: Int, data: Pointer): Int
+    fun mpv_wait_event(handle: Pointer, timeout: Double): Pointer
+    fun mpv_terminate_destroy(handle: Pointer)
+}
+
+@Structure.FieldOrder("eventId", "error", "replyUserdata", "data")
+internal class MpvEvent(pointer: Pointer) : Structure(pointer) {
+    @JvmField var eventId: Int = 0
+    @JvmField var error: Int = 0
+    @JvmField var replyUserdata: Long = 0
+    @JvmField var data: Pointer? = null
+    init { read() }
+}
+
+private const val MPV_FORMAT_DOUBLE = 5
+private const val MPV_EVENT_NONE = 0
+private const val MPV_EVENT_START_FILE = 6
+private const val MPV_EVENT_END_FILE = 7
+private const val MPV_EVENT_FILE_LOADED = 8
+private const val MPV_END_FILE_REASON_EOF = 0
+private const val MPV_END_FILE_REASON_ERROR = 4
