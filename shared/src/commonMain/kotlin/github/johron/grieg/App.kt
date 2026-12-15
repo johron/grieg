@@ -55,7 +55,7 @@ private val colors = darkColorScheme(
 )
 
 @Composable
-fun App(controller: MusicController) {
+fun App(controller: MusicController, onRescanDownloads: () -> Unit = controller::reloadDownloads) {
     val state by controller.state.collectAsState()
     var page by remember { mutableStateOf("Library") }
     var settings by remember { mutableStateOf(false) }
@@ -207,7 +207,7 @@ fun App(controller: MusicController) {
         }
         }
         if (settings) {
-            SettingsDialog(state, controller, onDismiss = { settings = false })
+            SettingsDialog(state, controller, onDismiss = { settings = false }, onRescanDownloads = onRescanDownloads)
         }
         if (palette) {
             CommandPalette(state, controller, onDismiss = { palette = false },

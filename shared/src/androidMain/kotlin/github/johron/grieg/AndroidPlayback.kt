@@ -15,7 +15,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaLibraryService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +26,7 @@ object AndroidMusic {
     private var instance: MusicController? = null
     internal lateinit var audio: AndroidLocalPlayer
         private set
+    internal fun cachedArtwork(cover: String): String? = instance?.state?.value?.artwork?.get(cover)?.localUri
 
     fun controller(context: Context): MusicController {
         instance?.let { return it }
@@ -39,6 +40,17 @@ object AndroidMusic {
             instance = it
             audio.onNext = it::next
             audio.onPrevious = it::previous
+            audio.onSelect = { items, index ->
+                val catalog = CarCatalog(it.state.value)
+                val selected = items.getOrNull(index.coerceAtLeast(0))
+                val id = selected?.mediaId.orEmpty()
+                if (id.startsWith("queue/")) {
+                    it.playQueueEntry(android.net.Uri.decode(id.removePrefix("queue/")))
+                } else {
+                    val songs = items.drop(index.coerceAtLeast(0)).flatMap { item -> catalog.selection(item.mediaId) }
+                    if (songs.isNotEmpty()) it.playAll(songs, shuffle = id == CarCatalog.SHUFFLE)
+                }
+            }
         }
     }
 }
@@ -49,6 +61,7 @@ class AndroidLocalPlayer(private val context: Context, scope: CoroutineScope) : 
     override val state = mutableState.asStateFlow()
     var onNext: () -> Unit = {}
     var onPrevious: () -> Unit = {}
+    var onSelect: (List<MediaItem>, Int) -> Unit = { _, _ -> }
     private val engine = ExoPlayer.Builder(context)
         .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context,
             DataSource.Factory {
@@ -84,6 +97,15 @@ class AndroidLocalPlayer(private val context: Context, scope: CoroutineScope) : 
         override fun seekToNextMediaItem() = onNext()
         override fun seekToPrevious() = onPrevious()
         override fun seekToPreviousMediaItem() = onPrevious()
+        // All external selections go through MusicController, which owns the persisted
+        // queue and verifies downloads. Never let a remote controller supply a URI.
+        override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) =
+            onSelect(mediaItems, startIndex)
+        override fun setMediaItems(mediaItems: List<MediaItem>) = onSelect(mediaItems, 0)
+        override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) = onSelect(mediaItems, 0)
+        override fun setMediaItem(mediaItem: MediaItem) = onSelect(listOf(mediaItem), 0)
+        override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = onSelect(listOf(mediaItem), 0)
+        override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = onSelect(listOf(mediaItem), 0)
     }
     private val ticker = scope.launch {
         while (isActive) {
@@ -147,12 +169,19 @@ class AndroidLocalPlayer(private val context: Context, scope: CoroutineScope) : 
     }
 }
 
-class GriegPlaybackService : MediaSessionService() {
-    private var session: MediaSession? = null
+class GriegPlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     override fun onCreate() {
         super.onCreate()
-        AndroidMusic.controller(this)
-        val builder = MediaSession.Builder(this, AndroidMusic.audio.sessionPlayer)
+        val controller = AndroidMusic.controller(this)
+        val builder = MediaLibrarySession.Builder(this, AndroidMusic.audio.sessionPlayer,
+            CarLibraryCallback(controller, serviceScope) { cover ->
+                controller.state.value.artwork[cover]?.localUri?.let {
+                    android.net.Uri.Builder().scheme("content").authority("$packageName.car.artwork")
+                        .appendPath(cover).build()
+                }
+            })
         packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
             builder.setSessionActivity(PendingIntent.getActivity(this, 0, intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
@@ -164,13 +193,14 @@ class GriegPlaybackService : MediaSessionService() {
             addSession(it)
         }
     }
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Removing the activity from Recents must not interrupt ongoing local playback.
         val player = session?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) stopSelf()
     }
     override fun onDestroy() {
+        serviceScope.cancel()
         session?.release()
         session = null
         super.onDestroy()

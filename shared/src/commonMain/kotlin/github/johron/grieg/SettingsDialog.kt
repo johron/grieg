@@ -25,7 +25,12 @@ internal val shortcutHelp = listOf(
 )
 
 @Composable
-internal fun SettingsDialog(state: MusicState, controller: MusicController, onDismiss: () -> Unit) {
+internal fun SettingsDialog(
+    state: MusicState,
+    controller: MusicController,
+    onDismiss: () -> Unit,
+    onRescanDownloads: () -> Unit = controller::reloadDownloads,
+) {
     var tab by remember { mutableStateOf(if (state.account == null) "Server" else "Scrobbling") }
     var draft by remember { mutableStateOf(state.settings) }
     Dialog(onDismissRequest = onDismiss) {
@@ -59,7 +64,11 @@ internal fun SettingsDialog(state: MusicState, controller: MusicController, onDi
                                 "Open Music/grieg in your file manager. Existing private downloads are moved here when possible; " +
                                     "their originals are kept until the public copy is complete. Login details and playlists remain private.",
                                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            TextButton(onClick = controller::reloadDownloads) { Text("Rescan downloads") }
+                            if (!controller.desktopIntegrationsAvailable) Text(
+                                "After reinstalling, connect to the same server account and sync the library, then rescan. " +
+                                    "Allow music and audio access when asked to find your existing files.",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = onRescanDownloads) { Text("Rescan downloads") }
                         }
                         "Desktop" -> {
                             Text("Media controls", fontWeight = FontWeight.Medium)

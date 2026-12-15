@@ -200,6 +200,31 @@ class SubsonicRepositoryTest {
     }
 
     @Test
+    fun rescanRecoversPublicDownloadsWithoutTheOldPrivateIndex(): Unit = runBlocking {
+        val storage = FileAudioStorage(File(root, "public-music"))
+        val original = SubsonicRepository(File(root, "original-install"), audioStorage = storage)
+        original.connect(url, "user", "secret")
+        val song = original.refresh().single()
+        original.download(song) { _, _ -> }
+        val path = assertNotNull(original.localPath(song))
+
+        // A fresh private directory models reinstalling while public music survives.
+        val reinstalled = SubsonicRepository(File(root, "new-install"), audioStorage = storage)
+        assertNull(reinstalled.restore().account)
+        assertTrue(reinstalled.connect(url, "other-user", "secret").downloaded.isEmpty())
+        reinstalled.refresh()
+        assertTrue(reinstalled.refreshDownloads().isEmpty())
+        reinstalled.connect("$url/", "user", "secret")
+        reinstalled.refresh()
+        assertEquals(setOf(song.id), reinstalled.refreshDownloads())
+        assertEquals(path, reinstalled.localPath(song))
+        assertContentEquals(audio, File(path).readBytes())
+        assertEquals(1, requests.count { it.first == "download" })
+        assertEquals(setOf(song.id),
+            SubsonicRepository(File(root, "new-install"), audioStorage = storage).restore().downloaded)
+    }
+
+    @Test
     fun rescanAndDownloadRepairAnExternallyDeletedOriginal(): Unit = runBlocking {
         repository.connect(url, "user", "secret")
         val song = repository.refresh().single()
